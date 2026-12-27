@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 from bot import reply, now, names
-import service, sys, intent_ai, bot
+import service, sys, intent_ai, bot, dialogue
 from copy import deepcopy
 
 base = Path(__file__).resolve().parent
@@ -168,26 +168,51 @@ def ai_health():
         "enabled": bool(intent_ai.limit()),
         "last_result": intent_ai.last_result,
         "channel": "vonage",
+        "web_enabled": intent_ai.web_enabled(),
+        "version": "4.4",
     }
 
 
 def prepare_hint(sid, mid, text):
     cap = intent_ai.limit()
-    if not cap or not intent_ai.eligible(text):
+    if not cap or not (intent_ai.eligible(text) or intent_ai.follow_eligible(text)):
         return None
     try:
         with closing(connect()) as c, c:
             scope(c)
-            if sql(c, "SELECT 1 FROM seen WHERE mid=?", (mid,)).fetchone():
+            if mid and sql(c, "SELECT 1 FROM seen WHERE mid=?", (mid,)).fetchone():
                 return None
             snapshot = sql(
                 c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)
             ).fetchone()
             state = json.loads(snapshot[0]) if snapshot else {}
-            if state.get("step") not in (None, "ask", "budget") or any(
-                state.get(k)
-                for k in ("cart", "blocked", "ready", "address", "pay", "mode", "time")
+            if (
+                state.get("blocked")
+                or state.get("pending")
+                or dialogue.RISK.search(words(text))
             ):
+                return None
+            stage = None
+            if state.get("cart"):
+                if not intent_ai.follow_eligible(text):
+                    return None
+                stage = state.get("step", "edit")
+                if stage not in {
+                    "edit",
+                    "offer",
+                    "mode",
+                    "zone",
+                    "fee",
+                    "limit",
+                    "time",
+                    "payment",
+                    "confirm",
+                    "address",
+                }:
+                    return None
+                if stage == "address" and not dialogue.CHEAP.search(bot.words(text)):
+                    return None
+            elif not intent_ai.eligible(text):
                 return None
             reserved = sql(
                 c,
@@ -196,19 +221,57 @@ def prepare_hint(sid, mid, text):
             ).fetchone()
             if not reserved:
                 return None
-        return snapshot, intent_ai.infer(text)
+        return snapshot, intent_ai.infer(text, stage)
     except Exception as exc:
         print("MK_AI skipped", type(exc).__name__, flush=True)
         return None
 
 
-def with_history(c, sid, d, msg, dt):
+def with_history(c, sid, d, msg, dt, action=None):
     p = words(msg)
+    if (
+        d.get("blocked")
+        and p in ("продолжить", "жалгастыру", "продолжить заказ")
+        and d.get("review_code")
+    ):
+        row = sql(
+            c,
+            "SELECT state,body FROM operations WHERE sid=? AND code=?",
+            (sid, d["review_code"]),
+        ).fetchone()
+        t = dialogue.language(d)
+        if (
+            not row
+            or row[0] != "verified"
+            or json.loads(row[1]).get("cart") != d.get("cart")
+        ):
+            return t(
+                "Проверка оператора ещё не подтверждена. Заказ приостановлен.",
+                "Оператор тексеруді растаған жоқ. Тапсырыс тоқтатылды.",
+            )
+        if any(
+            k not in items or not items[k].get("available", True) for k in d["cart"]
+        ):
+            return t(
+                "Блюдо недоступно. Начните заново.", "Тағам жоқ. Басынан бастаңыз."
+            )
+        d.pop("blocked", None)
+        d.pop("review_code", None)
+        d["review_cart"] = d["cart"].copy()
+        return dialogue.resume(
+            d,
+            dt,
+            t(
+                "Оператор отметил проверку состава. Проверьте корзину перед оформлением.\n",
+                "Оператор құрамды тексерді. Себетті тексеріңіз.\n",
+            )
+            + dialogue.summary(d, dt),
+        )
     undo = re.fullmatch(
         r"(?:(?:я )?не просил менять корзину )?(?:верни(?:те)?|восстанови|вернуть) (?:мне )?(?:предыдущую корзину|прошлую корзину|предыдущий заказ|как было)|отмени последнее изменение|откат|алдынгы себетти кайтар|бурынгы себетти кайтар",
         p,
     )
-    if undo and not d.get("blocked"):
+    if undo and not d.get("blocked") and not d.get("review_cart"):
         prev = d.get("undo")
         t = lambda ru, kk: kk if d.get("kk") else ru
         if not prev:
@@ -256,7 +319,20 @@ def with_history(c, sid, d, msg, dt):
             if k in d
         }
     )
-    result = conversation(c, sid, d, msg, dt)
+    reviewed = d.get("review_cart")
+    reasons = d.get("reason", [])
+    result = dialogue.route(d, msg, dt, action)
+    if result is None:
+        result = conversation(c, sid, d, msg, dt)
+    if reviewed and d.get("cart") and reviewed != d["cart"]:
+        d["reason"] = reasons
+        dialogue.reset_checkout(d)
+        d.pop("review_cart", None)
+        d.update(blocked=True, ticket="check")
+        result = dialogue.language(d)(
+            "Корзина изменилась. Передал новый состав оператору. После проверки напишите «продолжить».",
+            "Себет өзгерді. Құрамы операторға жіберілді. Тексеруден кейін «жалғастыру» деп жазыңыз.",
+        )
     if (
         old.get("cart")
         and d.get("cart")
@@ -309,6 +385,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "zone",
                     "offer",
                     "approved",
+                    "pending",
                 ):
                     d.pop(k, None)
                 d.update(step="edit", offered=True)
@@ -317,9 +394,13 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
             d["kk"] = bot.language(
                 msg, d.get("kk", locale and locale.get("lang") == "kk") or False
             )
-            if phone and hint and hint[0] == row:
-                msg = intent_ai.enrich(msg, d, hint[1])
-            answer = with_history(c, sid, d, msg[:600], now())
+            action = None
+            if hint and hint[0] == row and hint[1]:
+                if d.get("cart"):
+                    action = hint[1].get("intent")
+                else:
+                    msg = intent_ai.enrich(msg, d, hint[1])
+            answer = with_history(c, sid, d, msg[:600], now(), action)
             if locale is not None:
                 locale["lang"] = "kk" if d.get("kk") else "ru"
         event = d.pop("event", None)
@@ -334,7 +415,20 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                 ),
                 restaurant=names[d["r"]] if "r" in d else "",
             )
-            answer += " #" + event["id"]
+            if topic in ("check", "allergy") and d.get("cart"):
+                d["review_code"] = event["id"]
+                event["summary"] += (
+                    "\n" + ", ".join(event["check"]) + "\n" + bot.detail(d["cart"])
+                )
+            if topic in ("allergy", "check") and not d.get("cart"):
+                answer = answer.replace(
+                    "После проверки напишите «продолжить».",
+                    "Для другого заказа напишите «заново».",
+                ).replace(
+                    "Тексеруден кейін «жалғастыру» деп жазыңыз.",
+                    "Жаңа тапсырыс үшін «басынан» деп жазыңыз.",
+                )
+            answer += "\n#" + event["id"]
         if event:
             service.record(c, sid, event, stamp, d.get("kk"))
             sql(
@@ -369,7 +463,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.3"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.4"}
     )
 
 
@@ -425,7 +519,10 @@ def web(b: Input, req: Request, res: Response):
         "mkbot", sid, httponly=True, samesite="strict", secure=req.url.scheme == "https"
     )
     locale = {"lang": req.headers.get("X-Chat-Language", "ru")}
-    result = handle("web:" + sid, b.message, locale=locale)
+    hint = (
+        prepare_hint("web:" + sid, None, b.message) if intent_ai.web_enabled() else None
+    )
+    result = handle("web:" + sid, b.message, locale=locale, hint=hint)
     return {"answer": result, **locale}
 
 

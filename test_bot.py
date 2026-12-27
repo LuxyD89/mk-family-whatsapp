@@ -194,7 +194,7 @@ def test_time_changes():
     d, a = play("плов", "нет", "самовывоз", "да", "наличные")
     assert "ready" in d
     assert (
-        "Не успеем" in reply(d, "подтверждаю", T.replace(minute=55))
+        "Не успеем" in reply(d, "подтверждаю", T.replace(hour=19,minute=1))
         and "event" not in d
     )
 

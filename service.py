@@ -28,6 +28,10 @@ labels = {
     "rejected": ("Ресторан отклонил заказ", "Мейрамхана қабылдамады"),
     "cancelled": ("Отменён клиентом", "Клиент бас тартты"),
     "help": ("Вопрос оператору", "Операторға сұрақ"),
+    "verified": (
+        "Состав проверен. Напишите «продолжить».",
+        "Құрамы тексерілді. «Жалғастыру» деп жазыңыз.",
+    ),
     "reviewed": ("Оператор рассмотрел обращение", "Өтініш қаралды"),
 }
 buttons = {
@@ -38,6 +42,7 @@ buttons = {
     "ready": "Готов к выдаче",
     "courier": "Передать курьеру",
     "done": "Завершить",
+    "verified": "Состав проверен, разрешить продолжение",
     "reviewed": "Отметить просмотренным",
 }
 
@@ -51,7 +56,11 @@ def actions(s, o):
         "cooking": ["ready" if o.get("mode") == "pickup" else "courier"],
         "courier": ["done"],
         "ready": ["done"],
-        "help": ["reviewed"],
+        "help": (
+            ["verified", "reviewed"]
+            if o.get("kind") in ("allergy", "check") and o.get("cart")
+            else ["reviewed"]
+        ),
     }.get(s, [])
 
 
@@ -343,7 +352,7 @@ def question(c, sid, d, msg, dt):
             )
             + resume()
         )
-    query = "SELECT code,state,version,body FROM operations WHERE sid=? AND state NOT IN ('help','reviewed')"
+    query = "SELECT code,state,version,body FROM operations WHERE sid=? AND state NOT IN ('help','reviewed','verified')"
     row = sql(
         c,
         query + (" AND code=?" if code else " ORDER BY created DESC,code DESC LIMIT 1"),

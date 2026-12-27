@@ -19,7 +19,7 @@
 <script>
 const $=id=>document.getElementById(id), out=$('output'), nav=[...document.querySelectorAll('nav button')]
 let key='',page=0,orders=[],menu=[],busy=false,timer,epoch=0
-const money=n=>n.toLocaleString('ru-RU')+' ₸',end=['archive','done','cancelled','rejected','reviewed']
+const money=n=>n.toLocaleString('ru-RU')+' ₸',end=['archive','done','cancelled','rejected','reviewed','verified']
 function el(tag,text,cls){let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 function flash(msg){$('flash').textContent=msg;clearTimeout(timer);timer=setTimeout(()=>$('flash').textContent='',4200)}
 function logout(){key='';epoch++;orders=[];menu=[];out.replaceChildren();$('stats').replaceChildren();$('token').value='';$('panel').hidden=$('exit').hidden=true;$('login').hidden=false;$('search').value='';$('error').textContent='';$('flash').textContent=''}
@@ -76,7 +76,7 @@ function render(){
  if(x.notice)footer.append(el('p',x.notice,'muted'))
  for(let [state,label] of Object.entries(x.actions)){
  let b=el('button',label,state==='rejected'?'danger':'primary')
- b.onclick=async()=>{if(state==='rejected'&&!confirm('Отклонить заказ №'+x.id+'?'))return
+ b.onclick=async()=>{if(state==='verified'&&!confirm('Состав и ограничения проверены для всех позиций? При сомнениях нажмите «Отмена».'))return; if(state==='rejected'&&!confirm('Отклонить заказ №'+x.id+'?'))return
  b.disabled=true;try{let result=await api('orders/'+x.id,{version:x.version,state});flash(result.notice)}catch(e){flash(e.message)}finally{b.disabled=false;load()}}
  bar.append(b)}
  footer.append(bar);card.append(footer);grid.append(card)

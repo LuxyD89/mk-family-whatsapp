@@ -34,6 +34,8 @@ def mock(monkeypatch, tmp_path):
             if "Екі" in kw["json"]["input"]
             else PLAN
         )
+        if "Этап:" in kw["json"]["instructions"]:
+            plan = {"intent": "other"}
         r._content = json.dumps(
             dict(
                 status="completed",
@@ -70,7 +72,8 @@ def test_whatsapp(mock, monkeypatch, text, n):
     app.v_send(
         dict(data, message_uuid="m2", text="Можно ли еще что-нибудь вкусненькое")
     )
-    assert len(mock) == 1 and len(sent) == 2
+    assert len(mock) == 2 and len(sent) == 2
+    assert [m["input"] for m in mock] == [text, "Можно ли еще что-нибудь вкусненькое"]
     assert (
         mock[0]["input"] == text
         and mock[0]["store"] is False
