@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 from bot import reply, now, names
-import service, sys
+import service, sys, intent_ai
 
 base = Path(__file__).resolve().parent
 load_dotenv(base / ".env")
@@ -37,6 +37,7 @@ def sql(c, query, params=()):
 
 
 schema = (
+    "CREATE TABLE IF NOT EXISTS ai_usage(day TEXT PRIMARY KEY, used INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS chats(sid TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
     "CREATE TABLE IF NOT EXISTS inbox(code TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
     "CREATE TABLE IF NOT EXISTS seen(mid TEXT PRIMARY KEY, answer TEXT, stamp BIGINT)",
@@ -160,7 +161,43 @@ def conversation(c, sid, d, msg, dt):
     return reply(d, msg, dt)
 
 
-def handle(sid, msg, mid=None, phone=None):
+@app.get("/health/ai")
+def ai_health():
+    return {"enabled": bool(intent_ai.limit())}
+
+
+def prepare_hint(sid, mid, text):
+    cap = intent_ai.limit()
+    if not cap or not intent_ai.eligible(text):
+        return None
+    try:
+        with closing(connect()) as c, c:
+            scope(c)
+            if sql(c, "SELECT 1 FROM seen WHERE mid=?", (mid,)).fetchone():
+                return None
+            snapshot = sql(
+                c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)
+            ).fetchone()
+            state = json.loads(snapshot[0]) if snapshot else {}
+            if state.get("step") not in (None, "ask", "budget") or any(
+                state.get(k)
+                for k in ("cart", "blocked", "ready", "address", "pay", "mode", "time")
+            ):
+                return None
+            reserved = sql(
+                c,
+                "INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",
+                (now().date().isoformat(), cap),
+            ).fetchone()
+            if not reserved:
+                return None
+        return snapshot, intent_ai.infer(text)
+    except Exception as exc:
+        print("MK_AI skipped", type(exc).__name__, flush=True)
+        return None
+
+
+def handle(sid, msg, mid=None, phone=None, hint=None):
     stamp = int(time.time())
     with closing(connect()) as c, c:
         scope(c)
@@ -195,6 +232,8 @@ def handle(sid, msg, mid=None, phone=None):
                 d.update(step="edit", offered=True)
         service.remember(c, sid, phone, stamp)
         with service.catalog(c):
+            if phone and hint and hint[0] == row:
+                msg = intent_ai.enrich(msg, d, hint[1])
             answer = conversation(c, sid, d, msg[:600], now())
         event = d.pop("event", None)
         if topic := d.pop("ticket", None):
@@ -535,7 +574,16 @@ def v_health():
     return {"configured": not missing, "missing_or_invalid": missing}
 
 
+# Serialize messages from one phone while other chats can still use Vonage.
+sender_locks = [threading.Lock() for _ in range(128)]
+
+
 def v_send(data):
+    with sender_locks[hash(str(data.get("from", ""))) % len(sender_locks)]:
+        return _v_send(data)
+
+
+def _v_send(data):
     global sandbox_last
     sender = str(data.get("from", ""))
     mid = data.get("message_uuid")
@@ -559,6 +607,10 @@ def v_send(data):
         ).hexdigest()
 
     key = digest(mid)
+    text = data.get("text")
+    hint = None
+    if data.get("message_type") == "text" and isinstance(text, str):
+        hint = prepare_hint(digest(sender), key, text)
     with sandbox_lock:
         if sent("vs:" + key):
             return
@@ -568,7 +620,7 @@ def v_send(data):
             and isinstance(text, str)
             and text.strip()
         ):
-            answer = handle(digest(sender), text, key, phone=sender)
+            answer = handle(digest(sender), text, key, phone=sender, hint=hint)
         else:
             answer = "Пришлите текст / Мәтін жіберіңіз."
         send_text(sender, answer)
