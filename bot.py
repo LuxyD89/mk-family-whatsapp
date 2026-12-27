@@ -1,11 +1,33 @@
 """Shared MK Family order engine for WhatsApp and the demo chat."""
 
-from menu import items, restaurants, delivery, left, quote, proteins
+from menu import items as raw_items, restaurants, delivery, left, quote, proteins
 import re
 from collections import Counter
 from rapidfuzz.distance import DamerauLevenshtein
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from contextvars import ContextVar
+from collections.abc import Mapping
+
+current_menu = ContextVar("catalog", default=raw_items)
+
+
+class Catalog(Mapping):
+    def __getitem__(self, k):
+        return current_menu.get()[k]
+
+    def __len__(self):
+        return len(current_menu.get())
+
+    def __iter__(self):
+        return iter(current_menu.get())
+
+    def values(self):
+        return current_menu.get().values()
+
+
+items = Catalog()
 
 names = [r["name"] for r in restaurants]
 why = [
@@ -166,7 +188,7 @@ def number(s):
 
 
 def ok(x, d):
-    if x["review"]:
+    if x["review"] or not x.get("available", True):
         return False
     if d.get("mild") and (x["spiciness"] == "острое" or x["spiciness_note"]):
         return False
@@ -637,7 +659,7 @@ def reply(d, text, dt=None):
         d.update(old)
 
     welcome = t(
-        "Сәлем! Я помогу выбрать из 8 ресторанов MK Family. Что хочется, на сколько человек и какой бюджет? Только тестовые заказы.",
+        "Сәлем! Я помогу выбрать из 8 ресторанов MK Family. Что хочется, на сколько человек и какой бюджет? Только тестовые заказы. Команды — «помощь».",
         "Сәлем! MK Family желісіндегі 8 мейрамханадан ас таңдайық. Не жегіңіз келеді, неше адамға, бюджет қанша? Тек сынақ тапсырыстары.",
     )
     if words(s) in ("отмена", "отменить", "стоп", "басынан", "заново"):
@@ -669,6 +691,15 @@ def reply(d, text, dt=None):
             "Цены только из меню. Скидку назначить не могу. Какой у вас бюджет?",
             "Баға мәзірден алынады. Жеңілдік жасай алмаймын. Бюджетіңіз қанша?",
         )
+    if has("оператор|менеджер|живой человек|связь с человеком") and not has(
+        "аллерг|анафил|веган|вегетариан|глютен"
+    ):
+        d["ticket"] = "support"
+        d["reason"] = ["Связь с оператором"]
+        return t(
+            "Запрос в очереди оператора. Корзина сохранена. ",
+            "Өтініш оператор кезегінде. Себет сақталды. ",
+        )
     if has("аллерг|анафил|оператор|веган|вегетариан|донер из курицы|фетучини кефте"):
         d["ticket"] = "allergy" if has("аллерг|анафил") else "check"
         d["reason"] = [
@@ -693,6 +724,46 @@ def reply(d, text, dt=None):
         return t(
             "Полный состав не подтверждён. Безопасность гарантировать нельзя. Оформление остановлено, вопрос в очереди демо-оператора. Для другого заказа напишите «заново».",
             "Толық құрам расталмаған. Қауіпсіздігіне кепілдік жоқ. Тапсырыс тоқтатылды, сұрақ демо-оператор кезегінде. Жаңа тапсырыс үшін «басынан» деп жазыңыз.",
+        )
+    for k in list(d.get("cart", {})):
+        if not items[k].get("available", True):
+            title = items[k]["name"]
+            d["cart"].pop(k)
+            for key in ("ready", "offer", "approved", "proposed"):
+                d.pop(key, None)
+            d["step"] = "edit"
+            if not d["cart"]:
+                reset()
+            return title + t(
+                " сейчас недоступно. Убрал из корзины. Напишите «корзина» или выберите другое блюдо.",
+                " қазір жоқ. Себеттен алынды. Басқа тағам таңдаңыз.",
+            )
+    if (
+        d.get("offer")
+        and d.get("offer_price", items[d["offer"]]["price_kzt"])
+        != items[d["offer"]]["price_kzt"]
+        and items[d["offer"]].get("available", True)
+    ):
+        x = items[d["offer"]]
+        d["offer_price"] = x["price_kzt"]
+        return (
+            t("Цена изменилась. Добавить ", "Баға өзгерді. Қосайық па ")
+            + x["name"]
+            + " · "
+            + cash(x["price_kzt"])
+            + "?"
+        )
+    if d.get("offer") and not items[d["offer"]].get("available", True):
+        d.pop("offer")
+        return checkout(
+            d,
+            s,
+            dt,
+            t,
+            t("Дополнение закончилось. ", "Қосымша тағам жоқ. "),
+            False,
+            False,
+            False,
         )
     if d.get("blocked"):
         return t(
@@ -789,6 +860,11 @@ def reply(d, text, dt=None):
                 + welcome
             )
         reset()
+        if any(not items[k].get("available", True) for k in d["last"]["cart"]):
+            return t(
+                "Блюдо закончилось. Выберите другой заказ.",
+                "Тағам жоқ. Басқа тапсырыс таңдаңыз.",
+            )
         d.update(d["last"])
         d["cart"] = d["cart"].copy()
         d["offered"] = True
@@ -1156,6 +1232,9 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
     i = d["r"]
     cart = d["cart"]
     amount = total(cart)
+    if any(not items[k].get("available", True) for k in cart):
+        d.pop("ready", None)
+        return t("Состав изменился. Проверьте корзину.", "Себетті тексеріңіз.")
     mode = d.get("mode")
 
     def ask(step, a, b):
@@ -1210,6 +1289,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         k = addon(d)
         if k:
             d["offer"] = k
+            d["offer_price"] = items[k]["price_kzt"]
             x = items[k]
             new = amount + x["price_kzt"]
             out += (
@@ -1314,8 +1394,8 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         )
         return ask(
             "payment",
-            "Как оплатите? Наличные, карта или Kaspi (имитация).",
-            "Төлем түрі қандай? Қолма-қол, карта немесе Kaspi (сынақ).",
+            "Как оплатите? Наличные при получении или Kaspi / карта после принятия. Демо, деньги переводить не нужно.",
+            "Төлем түрі қандай? Алғанда қолма-қол немесе қабылдаған соң Kaspi / карта. Сынақ, ақша аудармаңыз.",
         )
     at = datetime.fromisoformat(d["time"])
     loc = d["address"] if mode == "delivery" else slot(i, at, mode)
@@ -1337,25 +1417,50 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
     if d.get("avoid"):
         summary += t("\nПроверить состав!", "\nҚұрамды тексеру керек!")
     if confirm and d.get("ready") == summary:
-        code = secrets.token_hex(3).upper()
+        code = "A" + secrets.token_hex(4).upper()
         event = dict(
             id=code, summary=summary, check=d.get("avoid", []), cart=cart, kind="order"
+        )
+        total_label = (
+            t("Итого от ", "Кемінде ") if fee else t("Итого ", "Барлығы ")
+        ) + cash(full)
+        event.update(
+            restaurant=names[i],
+            mode=mode,
+            pay=d["pay"],
+            eta=at.strftime("%d.%m %H:%M"),
+            amount=full,
+            fee=fee,
+            total_label=total_label,
+            receipt=names[i] + "\n" + detail(cart) + "\n" + total_label,
         )
         last = {k: d[k] for k in ("cart", "r", "n", "avoid", "mild") if k in d}
         kk = d.get("kk")
         d.clear()
         d.update(last=last, event=event, kk=kk)
+        from service import payinfo
+
         return (
             t("Демо-заказ №", "Сынақ тапсырысы №")
             + code
+            + t(" в очереди оператора.\n", " оператор кезегінде.\n")
+            + summary
+            + "\n\n"
+            + payinfo(event, "new", kk)
             + t(
-                " в очереди оператора. Оплаты и отправки нет.",
-                " оператор кезегінде. Ақша алынбайды, жеткізу жасалмайды.",
+                f"\nПроверить — «Статус {code}». До принятия — «Отмени заказ {code}».",
+                f"\n«Күйі {code}». Қабылдауға дейін «Бас тарту {code}».",
             )
+        )
+    if confirm and d.get("ready") and d["ready"] != summary:
+        out += t(
+            "Итог изменился. Проверьте сумму ещё раз.\n",
+            "Сома өзгерді. Қайта тексеріңіз.\n",
         )
     d["ready"] = summary
     return ask(
         "confirm",
-        summary + "\nПодтвердить демо-заказ? «Да», «нет» или «отмена».",
+        summary
+        + "\nПодтвердить демо-заказ? «Да» — отправить, «нет» — изменить. Денег не спишем.",
         summary + "\nСынақ тапсырысын растайсыз ба? «Иә», «жоқ» немесе «басынан».",
     )

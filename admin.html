@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MK Family · Оператор</title>
+<style>
+*{box-sizing:border-box}body{background:#f7f6f1;color:#212e28;font:15px/1.46 system-ui,sans-serif;margin:0}header{background:#123e34;color:white}header>div,main{width:min(1240px,93%);margin:auto}header>div,.row,nav,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header>div{padding:17px 0}header b{font:700 24px Georgia}header span{color:#c4dcd0}header i{background:#f6dc98;color:#493310;padding:3px 9px;border-radius:6px;font:700 11px system-ui;letter-spacing:1px}.push{margin-left:auto}button,input,select{font:inherit;border-radius:10px;padding:10px 14px;border:1px solid #d8ded8;background:white;color:inherit;max-width:100%}button{cursor:pointer;font-weight:600}button:hover{filter:brightness(.95)}button:disabled{opacity:.5}.primary,nav .active{background:#13654e;color:white;border-color:#13654e}.danger{color:#ae4134}#exit{background:transparent;color:white;border-color:#63827a}h1,h2,h3,p{margin:0}h1{font:600 33px Georgia;margin:27px 0 22px}h2{font-size:20px}small,.muted{color:#61736d}#login{max-width:430px;margin:12vh auto;padding:30px}#login>*{width:100%;margin:7px 0}#login h1{margin-bottom:14px}article,.stat,#login,.table{background:white;border:1px solid #dfdfd7;border-radius:17px;padding:20px}nav{gap:5px;margin:20px 0}nav button{border:none}.filters{margin:16px 0}.filters input{flex:1;min-width:165px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.stat{font-size:14px;color:#566861}.stat b{display:block;color:#133f32;font-size:26px}.stat:first-child{background:#e2efe5}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:14px;margin-bottom:30px}article{display:flex;flex-direction:column;gap:12px}article pre{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere;margin:0;border-top:1px solid #e6e8e3;padding-top:13px}article footer{margin-top:auto}.badge{background:#e5efe9;color:#225c43;border-radius:8px;padding:5px 9px;font-size:13px;font-weight:600}.new,.waiting,.help{background:#fff0d2;color:#854d05}.rejected,.cancelled{background:#fee8e2;color:#ac3524}.table{overflow:auto;margin-bottom:30px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid #e6e8e3;text-align:left;padding:11px 9px}th{font-size:13px;color:#60726c}td input[type=number]{width:115px}input[type=checkbox]{accent-color:#13654e;width:20px;height:20px}#error{color:#a02d20;font-weight:600}#flash{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);padding:14px 22px;border-radius:12px;background:#143b31;color:white;z-index:4}#flash:empty{display:none}[hidden]{display:none!important}#stamp{font-size:13px}#output>p{padding:50px;text-align:center} @media(max-width:690px){.stats{grid-template-columns:1fr 1fr}.stat{padding:14px}.stat b{font-size:21px}nav button{padding:9px;font-size:14px}header span{display:none}.filters>*{flex:1 1 100%}h1{font-size:26px}.table{padding:6px}}
+</style>
+<header><div><b>MK Family</b><span>Актобе / Оператор</span><i>ДЕМО</i><button hidden id="exit" class="push">Выйти</button></div></header>
+<main>
+<form id="login"><h1>Вход для сотрудников</h1><p class="muted">Управление заказами восьми ресторанов</p><label for="token">Ключ оператора</label><input id="token" type="password" autocomplete="off" required placeholder="ADMIN_TOKEN"><button class="primary">Войти</button><small>Ключ действует в этой вкладке до выхода или обновления страницы.</small></form>
+<p id="error" role="alert"></p>
+<section hidden id="panel"><div class="row"><h1>Панель оператора</h1><span class="push muted" id="stamp"></span><button id="reload">Обновить</button></div>
+<div class="stats" id="stats"></div>
+<nav><button class="active">Заказы</button><button>Меню</button><button>Аналитика</button><button>Клиенты</button></nav>
+<div class="filters"><select id="place" aria-label="Ресторан"><option value="">Все рестораны</option></select><select id="state" aria-label="Статус"><option value="">Все статусы</option><option value="active">В работе</option></select><input type="search" placeholder="Номер, блюдо или код клиента" id="search" aria-label="Поиск"></div>
+<p id="desc" class="muted" style="margin-bottom:15px"></p><div id="output"></div></section>
+</main><div role="status" id="flash"></div>
+<script>
+const $=id=>document.getElementById(id), out=$('output'), nav=[...document.querySelectorAll('nav button')]
+let key='',page=0,orders=[],menu=[],busy=false,timer,epoch=0
+const money=n=>n.toLocaleString('ru-RU')+' ₸',end=['archive','done','cancelled','rejected','reviewed']
+function el(tag,text,cls){let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
+function flash(msg){$('flash').textContent=msg;clearTimeout(timer);timer=setTimeout(()=>$('flash').textContent='',4200)}
+function logout(){key='';epoch++;orders=[];menu=[];out.replaceChildren();$('stats').replaceChildren();$('token').value='';$('panel').hidden=$('exit').hidden=true;$('login').hidden=false;$('search').value='';$('error').textContent='';$('flash').textContent=''}
+async function api(path,body){
+ let id=epoch
+ const r=await fetch('/admin/'+path,{method:body?'POST':'GET',cache:'no-store',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+ if(id!==epoch)throw Error('Сеанс закрыт')
+ if(r.status===401)logout()
+ let x=await r.json()
+ if(!r.ok)throw Error(typeof x.detail==='string'?x.detail:'Не удалось выполнить действие. Обновите список.')
+ return x
+}
+function options(id,values,n){let s=$(id),old=s.value;s.options.length=n;for(let [k,v] of values)s.add(new Option(v,k));s.value=[...s.options].some(x=>x.value===old)?old:''}
+async function load(all=false){
+ if(!key||busy)return
+ busy=true
+ try{
+ let data=await api('orders')
+ if(all||!menu.length)menu=await api('menu')
+ orders=data
+ options('place',[...new Set(menu.map(x=>x.restaurant))].map(x=>[x,x]),1)
+ options('state',new Map(orders.map(x=>[x.state,x.label])),2)
+ $('login').hidden=true;$('exit').hidden=$('panel').hidden=false;$('error').textContent=''
+ $('stamp').textContent='Обновлено '+new Date().toLocaleTimeString('ru')
+ if(page!==1||all)render()
+ }catch(e){$('error').textContent=e.message}finally{busy=false}
+}
+$('login').onsubmit=e=>{e.preventDefault();key=$('token').value.trim();$('token').value='';if(key)load(true)}
+$('exit').onclick=logout;$('reload').onclick=()=>load(true)
+setInterval(()=>{if(!document.hidden&&page!==1)load()},10000)
+nav.forEach((b,i)=>b.onclick=()=>{page=i;nav.forEach(x=>x.classList.toggle('active',x===b));$('search').value='';render()})
+for(let k of ['search','place','state'])$(k).oninput=render
+function table(head,rows){
+ let wrap=el('div',null,'table'),tbl=el('table'),tr=tbl.insertRow()
+ head.forEach(h=>tr.append(el('th',h)))
+ rows.forEach(row=>{let r=tbl.insertRow();row.forEach(v=>r.insertCell().append(v instanceof Node?v:String(v)))})
+ wrap.append(tbl);out.append(wrap)
+}
+function render(){
+ out.replaceChildren()
+ const pick=x=>!$('place').value||x.restaurant===$('place').value, all=orders.filter(pick), q=$('search').value.trim().toLowerCase(),matches=x=>x.toLowerCase().includes(q)
+ $('state').hidden=page!==0
+ let done=all.filter(x=>x.state==='done'),sum=done.reduce((a,x)=>a+x.amount,0)
+ $('stats').replaceChildren(...[['Новые',all.filter(x=>x.state==='new').length],['Готовятся',all.filter(x=>x.state==='cooking').length],['Завершены',done.length],['Демо-сумма',money(sum)]].map(([k,v])=>{let n=el('div',k,'stat');n.append(el('b',v));return n}))
+ $('desc').textContent=['Обновление каждые 10 секунд. До 500 последних записей. Время по Актобе.','Цена за единицу. Изменения применяются к неподтверждённым заказам.','Только завершённые демо-заказы из последних 500 записей. Сумма включает доставку.','История по коду клиента из последних 500 записей. Нажмите на код для просмотра заказов.'][page]
+ if(page===0){
+ let grid=el('div',null,'grid'),s=$('state').value
+ for(let x of all.filter(x=>(!s||(s==='active'?!end.includes(x.state):s===x.state))&&matches(x.id+' '+x.customer+' '+x.summary))){
+ let card=el('article'),head=el('div',null,'row'),footer=el('footer'),bar=el('div',null,'row')
+ head.append(el('h2','№'+x.id),el('span',x.label,'badge '+x.state))
+ card.append(head,el('small',new Date(x.created*1000).toLocaleString('ru',{timeZone:'Asia/Aqtobe'})+' · '+x.customer),el('pre',x.summary))
+ if(x.check?.length)card.append(el('strong','Проверить состав или запрос · '+x.check.join(', '),'danger'))
+ if(x.state==='waiting')card.append(el('small','Клиент вводит «Оплатить '+x.id+'» в чате.'))
+ if(x.notice)footer.append(el('p',x.notice,'muted'))
+ for(let [state,label] of Object.entries(x.actions)){
+ let b=el('button',label,state==='rejected'?'danger':'primary')
+ b.onclick=async()=>{if(state==='rejected'&&!confirm('Отклонить заказ №'+x.id+'?'))return
+ b.disabled=true;try{let result=await api('orders/'+x.id,{version:x.version,state});flash(result.notice)}catch(e){flash(e.message)}finally{b.disabled=false;load()}}
+ bar.append(b)}
+ footer.append(bar);card.append(footer);grid.append(card)
+ }
+ if(grid.children.length)out.append(grid)
+ }else if(page===1){
+ const list=menu.filter(x=>pick(x)&&matches(x.name+' '+x.id))
+ if(list.length)table(['Блюдо','Ресторан','Цена, ₸','В продаже',''],list.map(x=>{
+ let price=el('input'),avail=el('input'),save=el('button','Сохранить')
+ price.type='number';price.min=1;price.max=10000000;price.value=x.price;price.required=true;avail.type='checkbox';avail.checked=x.available
+ price.setAttribute('aria-label','Цена '+x.name);avail.setAttribute('aria-label','Доступно '+x.name)
+ save.onclick=async()=>{if(!price.reportValidity())return;let body={price:+price.value,available:avail.checked};save.disabled=true;try{await api('menu/'+x.id,body);Object.assign(x,body);flash('Сохранено · '+x.name)}catch(e){flash(e.message)}finally{save.disabled=false}}
+ return [x.name,x.restaurant,price,avail,save]}))
+ }else if(page===2){
+ let counts=new Map()
+ for(let x of done)for(let [id,n] of Object.entries(x.cart))counts.set(id,(counts.get(id)||0)+n)
+ let rows=[...counts].sort((a,b)=>b[1]-a[1]).map(([id,n])=>{let x=menu.find(y=>y.id===id);return [x?.name||id,x?.restaurant||'',n]}).filter(row=>matches(row.join(' ')))
+ if(rows.length)table(['Блюдо','Ресторан','Продано, шт.'],rows)
+ }else{
+ let m=new Map()
+ for(let x of all.filter(x=>x.kind==='order'&&matches(x.customer))){if(!m.has(x.customer))m.set(x.customer,[]);m.get(x.customer).push(x)}
+ if(m.size)table(['Клиент','Заказы','Повторные','Сумма выполненных'],[...m].map(([id,a])=>{let b=el('button',id);b.onclick=()=>{nav[0].click();$('state').value='';$('search').value=id;render()};return [b,a.length,a.length-1,money(a.reduce((v,x)=>v+(x.state==='done'?x.amount:0),0))]}))
+ }
+ if(!out.children.length)out.append(el('p','Здесь пока нет записей. Проверьте фильтры или создайте тестовый заказ.','muted'))
+}
+</script></html>

@@ -4,11 +4,12 @@ from pathlib import Path
 from urllib.parse import urlencode
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
-from bot import reply, now
+from bot import reply, now, names
+import service, sys
 
 base = Path(__file__).resolve().parent
 load_dotenv(base / ".env")
@@ -53,7 +54,7 @@ with closing(connect()) as c, c:
     if pg:
         c.execute("CREATE SCHEMA IF NOT EXISTS mk_family")
         scope(c)
-    for ddl in schema:
+    for ddl in schema + service.DDL:
         c.execute(ddl)
 
 
@@ -71,6 +72,9 @@ def sent(key, save=False):
 
 
 def conversation(c, sid, d, msg, dt):
+    info = service.question(c, sid, d, msg, dt)
+    if info is not None:
+        return info
     p = words(msg)
     page = re.fullmatch(
         r"(?:история(?: заказов)?|мои заказы|покажи мои заказы|тапсырыстарым)(?: (\d{1,5}))?",
@@ -102,7 +106,7 @@ def conversation(c, sid, d, msg, dt):
             out.append(t("Далее — история ", "Келесі — тапсырыстарым ") + str(n + 1))
         return "\n".join(out)
     m = re.fullmatch(
-        r"(заказ|тапсырыс|повтори заказ|повторить заказ|кайтала) ([a-f0-9]{6})", p
+        r"(заказ|тапсырыс|повтори заказ|повторить заказ|кайтала) ([a-f0-9]{6,10})", p
     )
     yesterday = p in (
         "повтори вчерашний заказ",
@@ -142,7 +146,10 @@ def conversation(c, sid, d, msg, dt):
                 "Сначала завершите текущий заказ или напишите «заново».",
                 "Алдымен «басынан» деп жазыңыз.",
             )
-        if any(k not in items for k in h["order"]["cart"]):
+        if any(
+            k not in items or not items[k].get("available", True)
+            for k in h["order"]["cart"]
+        ):
             return t("Меню изменилось, выберите блюда заново.", "Мәзір өзгерді.")
         trial = dict(d, last=h["order"])
         result = reply(trial, "как в прошлый раз", dt)
@@ -153,7 +160,7 @@ def conversation(c, sid, d, msg, dt):
     return reply(d, msg, dt)
 
 
-def handle(sid, msg, mid=None):
+def handle(sid, msg, mid=None, phone=None):
     stamp = int(time.time())
     with closing(connect()) as c, c:
         scope(c)
@@ -186,7 +193,9 @@ def handle(sid, msg, mid=None):
                 ):
                     d.pop(k, None)
                 d.update(step="edit", offered=True)
-        answer = conversation(c, sid, d, msg[:600], now())
+        service.remember(c, sid, phone, stamp)
+        with service.catalog(c):
+            answer = conversation(c, sid, d, msg[:600], now())
         event = d.pop("event", None)
         if topic := d.pop("ticket", None):
             event = dict(
@@ -194,10 +203,14 @@ def handle(sid, msg, mid=None):
                 kind=topic,
                 check=d.get("reason", []),
                 cart=d.get("cart", {}),
-                summary="Проверка состава / связь с оператором",
+                summary=(
+                    "Связь с оператором" if topic == "support" else "Проверка состава"
+                ),
+                restaurant=names[d["r"]] if "r" in d else "",
             )
             answer += " #" + event["id"]
         if event:
+            service.record(c, sid, event, stamp, d.get("kk"))
             sql(
                 c,
                 "INSERT INTO inbox VALUES (?,?,?)",
@@ -209,8 +222,8 @@ def handle(sid, msg, mid=None):
                 history = dict(
                     order=d["last"],
                     restaurant=lines[0],
-                    total=lines[-1],
-                    receipt="\n".join([lines[0], detail(event["cart"]), lines[-1]]),
+                    total=event["total_label"],
+                    receipt=event["receipt"],
                 )
                 sql(
                     c,
@@ -232,21 +245,43 @@ def home():
     return FileResponse(base / "chat.html")
 
 
+def twilio_configured():
+    return all(
+        os.getenv(k)
+        for k in (
+            "TWILIO_AUTH_TOKEN",
+            "WEBHOOK_URL",
+            "SESSION_SECRET",
+            "SANDBOX_NUMBER",
+        )
+    )
+
+
 @app.get("/health")
 def health():
-    return {
-        "ok": True,
+    status = {
         "storage": "postgresql" if pg else "sqlite",
-        "twilio_configured": all(
-            os.getenv(k)
-            for k in (
-                "TWILIO_AUTH_TOKEN",
-                "WEBHOOK_URL",
-                "SESSION_SECRET",
-                "SANDBOX_NUMBER",
-            )
-        ),
+        "twilio_configured": twilio_configured(),
     }
+    try:
+        with closing(connect()) as c, c:
+            scope(c)
+            if pg:
+                c.execute("SET LOCAL statement_timeout = '3s'")
+            c.execute(
+                "SELECT chats.sid, inbox.code, seen.mid, history.snapshot "
+                "FROM chats, inbox, seen, history, operations, contacts, prices WHERE 1=0"
+            )
+    except Exception:
+        return JSONResponse(
+            {**status, "ok": False, "database": "unavailable"},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {**status, "ok": True, "database": "ready"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 class Input(BaseModel):
@@ -266,7 +301,7 @@ def web(b: Input, req: Request, res: Response):
 
 @app.post("/whatsapp")
 async def whatsapp(req: Request):
-    if not health()["twilio_configured"]:
+    if not twilio_configured():
         raise HTTPException(503, "Sandbox not configured")
     form = await req.form()
     if not RequestValidator(os.environ["TWILIO_AUTH_TOKEN"]).validate(
@@ -300,7 +335,7 @@ async def whatsapp(req: Request):
 @app.post("/whatsapp/status")
 async def whatsapp_status(req: Request):
     """Log signed delivery events only. Never send another message from here."""
-    if not health()["twilio_configured"]:
+    if not twilio_configured():
         raise HTTPException(503, "Sandbox not configured")
     form = await req.form()
     url = os.environ["WEBHOOK_URL"].rstrip("/") + "/status"
@@ -533,38 +568,43 @@ def v_send(data):
             and isinstance(text, str)
             and text.strip()
         ):
-            answer = handle(digest(sender), text, key)
+            answer = handle(digest(sender), text, key, phone=sender)
         else:
             answer = "Пришлите текст / Мәтін жіберіңіз."
-        delay = sandbox_last + 1.05 - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
-        sandbox_last = time.monotonic()
-        try:
-            response = requests.post(
-                "https://messages-sandbox.nexmo.com/v1/messages",
-                auth=(
-                    os.environ["VONAGE_API_KEY"].strip(),
-                    os.environ["VONAGE_API_SECRET"].strip(),
-                ),
-                json={
-                    "from": source,
-                    "to": sender,
-                    "channel": "whatsapp",
-                    "message_type": "text",
-                    "text": answer,
-                },
-                timeout=6,
-                allow_redirects=False,
-            )
-        except requests.RequestException:
-            print("MK_VONAGE network_error", flush=True)
-            raise HTTPException(502)
-        print("MK_VONAGE outbound_http=%d" % response.status_code, flush=True)
-        if response.status_code >= 500:
-            raise HTTPException(502)
-        if 200 <= response.status_code < 300:
-            sent("vs:" + key, True)
+        send_text(sender, answer)
+        sent("vs:" + key, True)
+
+
+def send_text(sender, answer):
+    global sandbox_last
+    source = os.environ["VONAGE_WHATSAPP_FROM"]
+    delay = sandbox_last + 1.05 - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+    sandbox_last = time.monotonic()
+    try:
+        response = requests.post(
+            "https://messages-sandbox.nexmo.com/v1/messages",
+            auth=(
+                os.environ["VONAGE_API_KEY"].strip(),
+                os.environ["VONAGE_API_SECRET"].strip(),
+            ),
+            json={
+                "from": source,
+                "to": sender,
+                "channel": "whatsapp",
+                "message_type": "text",
+                "text": answer,
+            },
+            timeout=6,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        print("MK_VONAGE network_error", flush=True)
+        raise HTTPException(502)
+    print("MK_VONAGE outbound_http=%d" % response.status_code, flush=True)
+    if not 200 <= response.status_code < 300:
+        raise HTTPException(502)
 
 
 @app.post("/vonage/{token}/{event}")
@@ -592,6 +632,8 @@ def v_hook(token: str, event: str, data: dict):
         raise HTTPException(404)
     return {"ok": True}
 
+
+service.install(sys.modules[__name__])
 
 if __name__ == "__main__":
     import sys
