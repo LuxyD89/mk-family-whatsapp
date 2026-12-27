@@ -151,6 +151,187 @@ async def whatsapp_status(req: Request):
     return Response("<Response/>", media_type="application/xml")
 
 
+# Meta Cloud API test number. Keep setup tokens out of Uvicorn query logs.
+import logging
+import re
+import requests
+from starlette.concurrency import run_in_threadpool
+
+class MetaQueryFilter(logging.Filter):
+    def filter(self, record):
+        return "/meta?" not in record.getMessage()
+
+logging.getLogger("uvicorn.access").addFilter(MetaQueryFilter())
+
+@app.get("/meta")
+def verify_meta(req: Request):
+    params = req.query_params
+    key = os.getenv("META_VERIFY_TOKEN", "")
+    if not key or params.get("hub.mode") != "subscribe" or not hmac.compare_digest(
+        params.get("hub.verify_token", "").encode(), key.encode()
+    ):
+        raise HTTPException(403)
+    return Response(params.get("hub.challenge", ""), media_type="text/plain")
+
+
+def send_meta(message, phone_id, version):
+    sender, mid = message.get("from", ""), message.get("id", "")
+    if not re.fullmatch(r"[0-9]{6,16}", sender) or not mid:
+        return
+    def digest(value):
+        return hmac.new(os.environ["SESSION_SECRET"].encode(),
+                        ("meta:"+value).encode(), hashlib.sha256).hexdigest()
+    key = digest(mid)
+    # Single service instance. Deduplicate completed deliveries and reuse cached replies.
+    with closing(sqlite3.connect(db)) as c:
+        if c.execute("SELECT 1 FROM seen WHERE mid=?", ("sent:"+key,)).fetchone():
+            return
+    text = message.get("text", {}).get("body", "")
+    answer = handle(digest(sender),text,key) if text else "Пришлите текст / Мәтін жіберіңіз."
+    try:
+        r = requests.post(
+            f"https://graph.facebook.com/{version}/{phone_id}/messages",
+            headers={"Authorization":"Bearer "+os.environ["META_ACCESS_TOKEN"]},
+            json={"messaging_product":"whatsapp","to":sender,"type":"text",
+                  "text":{"body":answer}},timeout=8,allow_redirects=False)
+    except requests.RequestException:
+        print("MK_META network_error",flush=True)
+        raise HTTPException(502)
+    if not 200 <= r.status_code < 300:
+        try:
+            code = int(r.json()["error"]["code"])
+        except (KeyError,ValueError,TypeError):
+            code = 0
+        print(f"MK_META http={r.status_code} error={code}",flush=True)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise HTTPException(502)
+        return
+    with closing(sqlite3.connect(db)) as c,c:
+        c.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",("sent:"+key,"",int(time.time())))
+    print("MK_META accepted",flush=True)
+
+
+import threading
+meta_lock = threading.Lock()
+
+def process_meta(payload, phone_id, version):
+    with meta_lock:
+        for entry in payload.get("entry", []):
+            for change in entry.get("changes", []):
+                v = change.get("value", {})
+                if change.get("field")!="messages" or str(v.get("metadata",{}).get("phone_number_id"))!=phone_id:
+                    continue
+                for event in v.get("statuses",[]):
+                    status = event.get("status")
+                    if status in ("sent","delivered","read","failed"):
+                        code=(event.get("errors") or [{}])[0].get("code")
+                        print(f"MK_META delivery={status} error={code if isinstance(code,int) else '-'}",flush=True)
+                for message in v.get("messages",[]):
+                    send_meta(message,phone_id,version)
+
+@app.post("/meta")
+async def meta(req: Request):
+    phone_id=os.getenv("META_PHONE_NUMBER_ID","")
+    version=os.getenv("META_GRAPH_VERSION","")
+    if not (re.fullmatch(r"[0-9]+",phone_id) and re.fullmatch(r"v[0-9]+\.[0-9]+",version)
+            and all(os.getenv(k) for k in ["META_APP_SECRET","META_ACCESS_TOKEN","SESSION_SECRET"])):
+        raise HTTPException(503)
+    raw=await req.body()
+    expected="sha256="+hmac.new(os.environ["META_APP_SECRET"].encode(),raw,hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(),req.headers.get("x-hub-signature-256","").encode()):
+        raise HTTPException(403)
+    payload=await req.json()
+    if payload.get("object")=="whatsapp_business_account":
+        await run_in_threadpool(process_meta,payload,phone_id,version)
+    return {"ok":True}
+
+
+# Vonage Messages API Sandbox only. No endpoint for arbitrary outbound messages.
+class SandboxLogFilter(logging.Filter):
+    def filter(self, record):
+        return "/vonage/" not in record.getMessage()
+
+logging.getLogger("uvicorn.access").addFilter(SandboxLogFilter())
+sandbox_lock = threading.Lock()
+sandbox_last = 0.0
+
+def vonage_missing():
+    keys = ("VONAGE_API_KEY", "VONAGE_API_SECRET", "VONAGE_WHATSAPP_FROM",
+            "VONAGE_WEBHOOK_TOKEN", "SESSION_SECRET")
+    missing = [key for key in keys if not os.getenv(key, "").strip()]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", os.getenv("VONAGE_WEBHOOK_TOKEN", "")):
+        missing.append("VONAGE_WEBHOOK_TOKEN")
+    if not re.fullmatch(r"[1-9][0-9]{6,14}", os.getenv("VONAGE_WHATSAPP_FROM", "")):
+        missing.append("VONAGE_WHATSAPP_FROM")
+    return sorted(set(missing))
+
+@app.get("/health/vonage")
+def v_health():
+    missing = vonage_missing()
+    return {"configured": not missing, "missing_or_invalid": missing}
+
+def v_send(data):
+    global sandbox_last
+    sender = str(data.get("from", ""))
+    mid = data.get("message_uuid")
+    source = os.environ["VONAGE_WHATSAPP_FROM"]
+    if (data.get("channel") != "whatsapp" or str(data.get("to")) != source
+            or sender == source or not re.fullmatch(r"[1-9][0-9]{6,14}", sender)
+            or not isinstance(mid,str) or not 1 <= len(mid) <= 128):
+        print("MK_VONAGE ignored_inbound", flush=True)
+        return
+    def digest(value):
+        return hmac.new(os.environ["SESSION_SECRET"].encode(),
+                        ("vonage:" + value).encode(), hashlib.sha256).hexdigest()
+    key = digest(mid)
+    with sandbox_lock:
+        with closing(sqlite3.connect(db)) as conn:
+            if conn.execute("SELECT 1 FROM seen WHERE mid=?", ("vs:"+key,)).fetchone():
+                return
+        text = data.get("text")
+        if data.get("message_type") == "text" and isinstance(text,str) and text.strip():
+            answer = handle(digest(sender),text,key)
+        else:
+            answer = "Пришлите текст / Мәтін жіберіңіз."
+        delay = sandbox_last + 1.05 - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        sandbox_last = time.monotonic()
+        try:
+            response = requests.post(
+                "https://messages-sandbox.nexmo.com/v1/messages",
+                auth=(os.environ["VONAGE_API_KEY"].strip(), os.environ["VONAGE_API_SECRET"].strip()),
+                json={"from":source,"to":sender,"channel":"whatsapp",
+                      "message_type":"text","text":answer},
+                timeout=6, allow_redirects=False)
+        except requests.RequestException:
+            print("MK_VONAGE network_error", flush=True)
+            raise HTTPException(502)
+        print("MK_VONAGE outbound_http=%d" % response.status_code,flush=True)
+        if response.status_code >= 500:
+            raise HTTPException(502)
+        if 200 <= response.status_code < 300:
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",
+                             ("vs:"+key,"",int(time.time())))
+
+@app.post("/vonage/{token}/{event}")
+def v_hook(token: str, event: str, data: dict):
+    if vonage_missing():
+        raise HTTPException(503)
+    if not secrets.compare_digest(token.encode(), os.environ["VONAGE_WEBHOOK_TOKEN"].encode()):
+        raise HTTPException(403)
+    if event == "inbound":
+        v_send(data)
+    elif event == "status":
+        status = data.get("status")
+        if status in ("submitted","delivered","read","rejected","undeliverable","failed"):
+            print("MK_VONAGE delivery="+status, flush=True)
+    else:
+        raise HTTPException(404)
+    return {"ok":True}
+
+
 if __name__ == "__main__":
     import sys
 
@@ -184,3 +365,4 @@ if __name__ == "__main__":
         import uvicorn
 
         uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
+
