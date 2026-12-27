@@ -154,6 +154,12 @@ def suggested_slot(i, dt, mode):
 
 def budget(s):
     s = re.sub(r"(?<=\d)\s+(?=\d{3}\b)", "", s)
+    explicit = re.search(
+        r"(?:бюджет(?:имиз|им|ом)?|лимит|до|в пределах|на всех)\s*(?:до|в|—|:)?\s*(\d{1,8}(?:[.,]\d+)?)(?:\s*(тыс|мын\b|[кk]\b))?(?!\d)",
+        s,
+    )
+    if explicit:
+        return int(float(explicit[1].replace(",", ".")) * (1000 if explicit[2] else 1))
     if m := re.search(r"(\d{1,4}(?:[.,]\d+)?)\s*(?:тыс|мын\b|[кk]\b)", s):
         return int(float(m[1].replace(",", ".")) * 1000)
     if m := re.search(r"\b(\d{3,8})(?!\d)\s*(?:₸|тг|тенге|руб|\b)", s):
@@ -644,7 +650,9 @@ def reply(d, text, dt=None):
         "маган|бизге|керек|адамга|тамак|бирдене|канша|уйге|аламын|ащы|салем|катты|калай|рахмет|жеткиз|каладан|калада|растаймын|кайтадан|болсын|жок"
     ) or re.search("[әғқңөұүі]", text.lower()):
         d["kk"] = True
-    if has("хочу|доставк|человек|посовет|накорми|заказ|подтвержд|здравств|без остр"):
+    if has(
+        "хочу|доставк|человек|посовет|накорми|заказ|подтвержд|здравств|без остр|в корзине|покажи корзину"
+    ):
         d["kk"] = False
 
     if d.get("ready") and answer_kind(s) in ("yes", "confirm"):
@@ -700,7 +708,14 @@ def reply(d, text, dt=None):
             "Запрос в очереди оператора. Корзина сохранена. ",
             "Өтініш оператор кезегінде. Себет сақталды. ",
         )
-    if has("аллерг|анафил|оператор|веган|вегетариан|донер из курицы|фетучини кефте"):
+    if d.get("blocked"):
+        return t(
+            "Ждём уточнения оператора. Для нового заказа — «заново».",
+            "Оператор жауабын күтіңіз. Жаңа тапсырыс — «басынан».",
+        )
+    if has(
+        "кунжут|арахис|орехи|след[ыа] орех|состав соуса|накт[ыи] курам|жанга[кқ]|кунжит"
+    ) or has("аллерг|анафил|оператор|веган|вегетариан|донер из курицы|фетучини кефте"):
         d["ticket"] = "allergy" if has("аллерг|анафил") else "check"
         d["reason"] = [
             w
@@ -765,16 +780,15 @@ def reply(d, text, dt=None):
             False,
             False,
         )
-    if d.get("blocked"):
-        return t(
-            "Ждём уточнения оператора. Для нового заказа — «заново».",
-            "Оператор жауабын күтіңіз. Жаңа тапсырыс — «басынан».",
-        )
     action = basket(d, s, dt, t, reset)
     if action is not None:
         return action
     step = d.get("step")
-    kind = answer_kind(s)
+    kind = (
+        None
+        if has(r"ащы (?:керек емес|болмасын|емес)|без остр|не люблю остр|не острое")
+        else answer_kind(s)
+    )
     if kind == "no" and step == "confirm":
         d.pop("ready", None)
         d["step"] = "edit"
@@ -918,13 +932,63 @@ def reply(d, text, dt=None):
             "Для защиты данных принимаю только вымышленный адрес, например «Тестовая 7».",
             "Тек ойдан шығарылған мекенжай жазыңыз, мысалы «Тестовая 7».",
         )
-    b = None if addr or tm or rel else budget(s)
+    clean = s
+    for part in (tm, rel):
+        if part:
+            clean = clean.replace(part[0], " ")
+    b = None if addr else budget(clean)
+    if has("стоил|стоила|по старой цене|продай за|у вас по") and not has("бюджет|до "):
+        b = None
+    if b is not None and b <= 0:
+        return t("Укажите положительный бюджет в тенге.", "Бюджетті теңгемен жазыңыз.")
     n = number(s)
+    if not has(r"нас |на одного|адамга") and (
+        count := has(
+            r"\b(два|две|три|четыре|пять|шесть|семь|восемь|девять|десять) (?:плов|донер|бургер|пицц|порци|человек|по старой цене)"
+        )
+    ):
+        n = {
+            "два": 2,
+            "две": 2,
+            "три": 3,
+            "четыре": 4,
+            "пять": 5,
+            "шесть": 6,
+            "семь": 7,
+            "восемь": 8,
+            "девять": 9,
+            "десять": 10,
+        }[count[1]]
     if d.get("step") == "ask" and s.isdigit() and len(s) <= 2:
         n = int(s)
     if n is not None and not 1 <= n <= 50:
         return t("Укажите от 1 до 50 гостей.", "1–50 адам санын көрсетіңіз.")
-    route = next((i for i, p in enumerate(routes) if has(p)), None)
+    brand_aliases = [
+        "taksim|таксим",
+        "wok point|вок поинт",
+        "friday|фрайд",
+        "nan cakes|нан кейкс",
+        "afsona(?! family)|афсона(?! фэмили)",
+        "afsona family|афсона фэмили",
+        "sarqyt|саркыт",
+        "traveler|тревелер",
+    ]
+    brands = [i for i, pattern in enumerate(brand_aliases) if has(pattern)]
+    if len(brands) > 1:
+        return t(
+            "Один заказ — один ресторан. С какого начать? ",
+            "Бір тапсырысқа бір мейрамхана. Қайсысынан бастаймыз? ",
+        ) + ", ".join(names[i] for i in brands)
+    unknown = (
+        not brands
+        and has(r"\b(?:в|из|у) (?:ресторане?|ресторана|кафе) [«\"']?[a-zа-я0-9]")
+        and not has(
+            "ресторане сети|ресторане с |ресторана с |ресторана на |ресторане на "
+        )
+    )
+    route = (
+        brands[0] if brands else next((i for i, p in enumerate(routes) if has(p)), None)
+    )
     if has("afsona family|афсона фэмили"):
         route = 5
     q = next((v for p, v in terms.items() if has(p)), None)
@@ -945,7 +1009,9 @@ def reply(d, text, dt=None):
             "Полный состав неизвестен. Запрос у демо-оператора.",
             "Құрамы толық емес. Сұрақ демо-операторға берілді.",
         )
-    mild = has("без остр|не ?остр|ащы емес|острое емес|ащысыз|не люблю остр")
+    mild = has(
+        "без остр|не ?остр|ащы (?:емес|болмасын|керек емес)|ащысыз|ащы емес|острое емес|ащысыз|не люблю остр"
+    )
     spicy = has("остр|ащы") and not mild
     avoid = []
     if has("без мол|молоч|сутсиз|лактоз"):
@@ -974,7 +1040,18 @@ def reply(d, text, dt=None):
             has("сытн|легк|женил|офис|тойымды"),
         ]
     )
-    prefix = ""
+    prefix = (
+        t(
+            "Такого ресторана в сети нет. Предлагаю вместо него ",
+            "Бұл мейрамхана желіде жоқ. Балама — ",
+        )
+        if unknown
+        else ""
+    )
+    if has("по старой цене|вчера стоил|стоил[аи]? [0-9]"):
+        prefix += t(
+            "Использую актуальные цены меню. ", "Қазіргі мәзір бағасымен есептеймін. "
+        )
     if step == "time" and yes and d.get("proposed"):
         d.pop("offer", None)
     if d.get("step") in ["limit", "fee"] and no:
@@ -1118,9 +1195,18 @@ def reply(d, text, dt=None):
         ):
             d["step"] = "ask"
             return t(
-                "На сколько человек собрать набор? Острое или неострое?",
-                "Неше адамға? Ащы ма, ащы емес пе?",
+                "На сколько человек собрать набор?",
+                "Неше адамға?",
             )
+        if (
+            d.get("n", 1) > 1
+            and "budget" not in d
+            and d.get("step") != "budget"
+            and (ps or has("сытн|ужин|обед"))
+            and not (q or route is not None or repeat)
+        ):
+            d["step"] = "budget"
+            return prefix + t("Какой бюджет на всех?", "Барлығына қанша теңге?")
         d.setdefault("n", 1)
 
         pref = d.get("route")
@@ -1246,11 +1332,18 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         if at < dt + timedelta(minutes=60) or not slot(i, at, mode):
             d.pop("ready", None)
             d.pop("time")
-            at = (
-                suggested_slot(i, dt, mode)
-                if d.get("step") in ("confirm", "payment", "time")
-                else nearest(i, dt, mode)
-            )
+            # Respect the requested day and allow time to finish the conversation.
+            anchor = dt
+            if at.date() > dt.date():
+                anchor = at - timedelta(minutes=60)
+            first = nearest(i, anchor, mode)
+            at = suggested_slot(i, anchor, mode)
+            if first != at:
+                out += (
+                    t("Ближайшее время ", "Ең ерте уақыт ")
+                    + first.strftime("%d.%m %H:%M")
+                    + ". "
+                )
             out += (
                 t(
                     "Не успеем. Минимум 60 минут с учётом работы кухни и доставки. Предлагаю ",
@@ -1279,9 +1372,47 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             d["approved"] = amount
             d["budget"] = amount
         else:
+            # Use a real eligible menu item to explain what the budget covers.
+            limit = d["budget"]
+            places = [d["route"]] if d.get("route") is not None else range(len(names))
+            eligible = [
+                x
+                for ri in places
+                if slot(ri, dt + timedelta(minutes=60), mode)
+                for x in candidates(ri, d)
+                if x["price_kzt"] > 0
+            ]
+            if eligible:
+                fit = [x for x in eligible if x["price_kzt"] <= limit]
+                x = (
+                    max(fit, key=lambda x: x["price_kzt"])
+                    if fit
+                    else min(eligible, key=lambda x: x["price_kzt"])
+                )
+                out += (
+                    t(
+                        "В пределах суммы есть, например ",
+                        "Осы сомаға жеке өнім бар, мысалы ",
+                    )
+                    if fit
+                    else t(
+                        "Подходящих блюд за эту сумму нет. Самое дешёвое из подходящих — ",
+                        "Бұл ақшаға өнім жоқ. Ең арзаны — ",
+                    )
+                )
+                out += (
+                    x["restaurant"]
+                    + " · "
+                    + x["name"]
+                    + " · "
+                    + cash(x["price_kzt"])
+                    + t(" без доставки.\n", " жеткізусіз.\n")
+                )
             return ask(
                 "limit",
-                "Бюджета не хватает. Это только альтернатива. Согласны увеличить бюджет?",
+                "Бюджета не хватает. Разница — "
+                + cash(amount - d.get("budget", 0))
+                + ". Увеличить бюджет?",
                 "Бюджет жеткіліксіз. Бұл тек балама. Бюджетті арттырасыз ба?",
             )
     if not d.get("offered") and not d.get("declined"):

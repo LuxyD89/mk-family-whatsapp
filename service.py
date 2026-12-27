@@ -168,8 +168,77 @@ def question(c, sid, d, msg, dt):
     def resume():
         return "\n" + bot.prompt(d, t) if d.get("cart") and not d.get("blocked") else ""
 
-    if re.search("аллерг|анафил|оператор", p):
+    if re.search("аллерг|анафил|оператор|кунжут|арахис|кунжит", p):
         return None
+    if d.get("cart") and not d.get("blocked"):
+        if re.search("сусын|напит|айран|сок ", p) and re.search(
+            "сколько|цена|стоит|канша|багасы", p
+        ):
+            k = d.get("offer")
+            if k and (
+                re.search("сусын|напит", p)
+                and bot.items[k]["kind"] == "drink"
+                or bot.words(bot.items[k]["name"]) in p
+            ):
+                x = bot.items[k]
+                return x["name"] + " · " + bot.cash(x["price_kzt"]) + resume()
+            drinks = [
+                x
+                for x in bot.items.values()
+                if x["restaurant"] == bot.names[d["r"]]
+                and bot.ok(x, d)
+                and x["kind"] == "drink"
+                and ("айран" not in p or "айран" in bot.words(x["name"]))
+                and ("сок " not in p or "сок" in bot.words(x["name"]))
+            ]
+            if drinks:
+                return (
+                    "\n".join(
+                        x["name"] + " · " + bot.cash(x["price_kzt"]) for x in drinks[:4]
+                    )
+                    + resume()
+                )
+            return (
+                t("Такого напитка в этом меню не нашёл.", "Мұндай сусын табылмады.")
+                + resume()
+            )
+        if re.search(
+            "что осталось в корзине|что у меня в заказе|покажи содержимое корзины|себетте не бар",
+            p,
+        ):
+            d["kk"] = "себет" in p
+            return bot.reply(d, "корзина", dt)
+        if re.search(
+            "почему|какой ресторан|что есть похожее|какая альтернатива|неге осы", p
+        ):
+            i = d["r"]
+            return (
+                bot.names[i]
+                + " · "
+                + (bot.whykk if kk else bot.why)[i]
+                + "\n"
+                + bot.detail(d["cart"])
+                + "\n"
+                + t("На ", "Адам саны ")
+                + str(d.get("n", 1))
+                + " · "
+                + bot.cash(bot.total(d["cart"]))
+                + resume()
+            )
+        if d.get("step") == "limit" and re.search(
+            "хватит|реально|денег нет|что можно|не жетеди", p
+        ):
+            return bot.checkout(d, p, dt, t, "", False, False, False)
+        if re.search("общий канша|барлыгы канша|сколько всего|сколько в итоге", p):
+            return (
+                t("Еда без доставки — ", "Жеткізусіз — ")
+                + bot.cash(bot.total(d["cart"]))
+                + resume()
+            )
+        if re.fullmatch(r"(?:еки|екі|два) айран(?:а)? (?:добавь|кос)", p):
+            return bot.reply(d, "добавь 2 айрана", dt)
+        if re.search("доставка тегин|тегин жеткизу", p):
+            p = "жеткизу канша"
     if re.search(r"\d[\d ()+-]{8,}\d", msg) and not re.fullmatch(
         r"(?:толеу|оплатить|отмени заказ|статус|заказ|повтори заказ) [0-9]{10}", p
     ):
