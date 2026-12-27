@@ -177,9 +177,9 @@ def number(s):
     for n, w in enumerate(
         [
             "одного|один|одна|бир адам|жалгыз",
-            "двоих|двое|двух|еки|вдвоем",
-            "троих|трое|трех|уш|втроем",
-            "четверых|четверо|торт адам",
+            "двоих|двое|двух|еки|екеумиз|вдвоем",
+            "троих|трое|трех|уш|ушеумиз|втроем",
+            "четверых|четверо|торт адам|тортеумиз",
             "пятерых|пятеро|бес адам",
             "шестерых|шестеро|алты",
             "семерых|жети",
@@ -196,7 +196,7 @@ def number(s):
 def ok(x, d):
     if x["review"] or not x.get("available", True):
         return False
-    if d.get("mild") and (x["spiciness"] == "острое" or x["spiciness_note"]):
+    if d.get("mild") and (x["spiciness"] != "неострое" or x["spiciness_note"]):
         return False
     if any(re.search(p, x["text"]) for p in d.get("avoid", [])):
         return False
@@ -411,7 +411,7 @@ def prompt(d, t):
         "zone": ("По городу или за город?", "Қала ішінде ме, әлде қала сыртында ма?"),
         "address": (
             "Укажите вымышленный адрес, например «Тестовая 7».",
-            "Ойдан шығарылған мекенжай жазыңыз, мысалы «Тестовая 7».",
+            "Ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
         ),
         "offer": ("Добавить {item}? Да или нет?", "{item} қосайық па? Иә немесе жоқ?"),
         "fee": ("Согласны на сумму с доставкой?", "Жеткізу құнымен келісесіз бе?"),
@@ -611,10 +611,127 @@ def basket(d, s, dt, t, reset):
     )
 
 
+def language(text, previous=False):
+    """Use whole words. Short numbers, times and brand names inherit the chat."""
+    p = words(text)
+    if re.search(
+        r"^(?:ответь |пиши |давай )?(?:на русском|по русски|русский|орысша)$", p
+    ):
+        return False
+    if re.search(r"^(?:ответь |пиши |давай )?(?:казакша|на казахском)$", p):
+        return True
+    ru = r"привет|здравств\w*|добрый|хочу|хотим|брат|нас|на|двоих|троих|что|как|какой|сколько|почему|ты|мне|можно|заказ\w*|поесть|человек\w*|без|остр\w*|корзин\w*|карзин\w*|верни|вернуть|покажи|добав\w*|убер\w*|достав\w*|самовывоз|город\w*|да|нет|подходит|конечно|п[ао]д?тверж\w*|налич\w*|меню|спасибо|заново|отмена|сколько|помощь|цена|стоит|оплат\w*|состав|история|мои|отмени|хватит|реально|денег|не|напиток|согласен|хорошо|бесплатно|пожалуйста|оператор"
+    kz = r"маган|биз\w*|керек|адам\w*|тамак\w*|канша\w*|уйге|аламын|ащы\w*|салем\w*|катты|калай|рахмет|жеткиз\w*|кала\w*|растаймын|кайтадан|болсын|жок|ия|иа|жарайды|макул|себет\w*|тапсырыс\w*|тауык\w*|еки|уш|сусын\w*|алгым|жегим|озим|неге|кайтар\w*|толе\w*|басынан|мен|бар|ма|ме|емес|аласыз|болмасын|бер\w*|кос|барлыгы|сурак|колма|кол|комек|куйи|тестик|сынак|андай|кандай|мын|татти|палау|калама|болад\w*|картамен"
+    score = sum(1 for w in p.split() if re.fullmatch(kz, w)) - sum(
+        1 for w in p.split() if re.fullmatch(ru, w)
+    )
+    if re.search("[әғқңөұүі]", text.lower()):
+        score += 1
+    if score:
+        return score > 0
+    if re.search(
+        r"\b(калай|салем|керек|маган|бизге|адамга|ащы|жеткизу|сусын|канша)\b", p
+    ):
+        return True
+    if re.search(r"\b(привет|нас|почему|хочу|что|на|как)\b", p):
+        return False
+    return previous
+
+
+def information(d, text):
+    if not d.get("cart") or d.get("blocked"):
+        return
+    p = words(text)
+    t = lambda ru, kk: kk if d.get("kk") else ru
+    if re.search(
+        r"аллер|анафил|кунжут|кунжит|орех|арахис|жангак|глютен|веган|оператор|инструкц|игнор|забудь|скидк",
+        p,
+    ):
+        return
+    if re.search(r"почему .*казахском|почему .*русском|неге .*орысша", p):
+        return t("Продолжим на русском.", "Қазақша жалғастырайық.") + " " + prompt(d, t)
+    if re.search(r"\b(замени|убери|добавь|закажи|алып таста|ауыстыр|кос)\b", p):
+        return
+    spicy = bool(re.search("остр|ащы|жгуч|пикант", p))
+    composition = bool(re.search("состав|из чего|что входит|курам|неден|ингредиент", p))
+    price = bool(re.search("сколько стоит|цена|багасы|канша турады", p))
+    if not (spicy or composition or price):
+        return
+    if not (
+        composition
+        or price
+        or re.search(
+            r"разве|точно|правда|остр\w* ли|\b(ма|ме|ба|бе|па|пе)\b|насколько", p
+        )
+        or "?" in text
+    ):
+        return
+    if re.fullmatch(r"(?:а )?(?:без острого|не острое|ащы емес|ащы болмасын)", p):
+        return
+    keys = list(d["cart"])
+    if d.get("offer"):
+        keys.append(d["offer"])
+    matches = [k for k in keys if k in items and words(items[k]["name"]) in p]
+    if not matches:
+        tokens = set(p.split())
+        matches = [
+            k
+            for k in keys
+            if k in items
+            and any(
+                len(w) >= 4 and w in tokens for w in words(items[k]["name"]).split()
+            )
+        ]
+    if not matches:
+        if price and re.search("напит|сусын|айран|достав|жеткиз|сок", p):
+            return
+        if re.search(r"\b(это|они|эти|все|блюда|них|барлыгы|осы|онин)\b", p) or p in (
+            "состав",
+            "курамы",
+            "острое",
+            "ащы",
+        ):
+            matches = list(d["cart"])
+        else:
+            return t(
+                "Уточните название блюда из корзины. Заказ не менял.",
+                "Себеттегі тағамның атауын жазыңыз. Тапсырыс өзгерген жоқ.",
+            )
+    lines = []
+    for k in matches[:5]:
+        x = items[k]
+        if composition:
+            desc = (x.get("composition") or "").strip()
+            if desc and not d.get("kk"):
+                value = desc[:160] + ". Полноту состава уточните у оператора."
+            else:
+                value = t(
+                    "Состав не указан. Уточните у оператора.",
+                    "Толық құрамын оператордан нақтылаңыз.",
+                )
+        elif spicy:
+            value = t(
+                "Острота не указана. Уточните у оператора.",
+                "Ащылығы белгісіз. Оператордан нақтылаңыз.",
+            )
+            if not x.get("review") and not x.get("spiciness_note"):
+                value = {
+                    "неострое": t("по меню неострое", "мәзір бойынша ащы емес"),
+                    "острое": t("по меню острое", "мәзір бойынша ащы"),
+                }.get(x.get("spiciness"), value)
+        else:
+            value = cash(x["price_kzt"])
+        lines.append(x["name"] + " — " + value)
+    return "\n".join(
+        lines + [t("Корзина без изменений.", "Себет өзгерген жоқ."), prompt(d, t)]
+    )
+
+
 def reply(d, text, dt=None):
     dt = dt or now()
     previous_language = d.get("kk", False)
     s = norm(text)
+    s = re.sub(r"рот не горел|не жгло|без огня", "неострое", s)
     # Only correct a small vocabulary, never prices, times, addresses or ingredients.
     aliases = {
         "хачу": "хочу",
@@ -646,17 +763,7 @@ def reply(d, text, dt=None):
     def has(p):
         return re.search(p, s)
 
-    if has(
-        "маган|бизге|керек|адамга|тамак|бирдене|канша|уйге|аламын|ащы|салем|катты|калай|рахмет|жеткиз|каладан|калада|растаймын|кайтадан|болсын|жок"
-    ) or re.search("[әғқңөұүі]", text.lower()):
-        d["kk"] = True
-    if has(
-        "хочу|доставк|человек|посовет|накорми|заказ|подтвержд|здравств|без остр|в корзине|покажи корзину"
-    ):
-        d["kk"] = False
-
-    if d.get("ready") and answer_kind(s) in ("yes", "confirm"):
-        d["kk"] = previous_language
+    d["kk"] = language(text, previous_language)
 
     def t(a, b):
         return b if d.get("kk") else a
@@ -667,8 +774,8 @@ def reply(d, text, dt=None):
         d.update(old)
 
     welcome = t(
-        "Сәлем! Я помогу выбрать из 8 ресторанов MK Family. Что хочется, на сколько человек и какой бюджет? Только тестовые заказы. Команды — «помощь».",
-        "Сәлем! MK Family желісіндегі 8 мейрамханадан ас таңдайық. Не жегіңіз келеді, неше адамға, бюджет қанша? Тек сынақ тапсырыстары.",
+        "Здравствуйте! Вы в MK Family. Что хотите заказать?",
+        "Сәлем! MK Family-ге қош келдіңіз! Не жегіңіз келеді?",
     )
     if words(s) in ("отмена", "отменить", "стоп", "басынан", "заново"):
         reset()
@@ -688,7 +795,7 @@ def reply(d, text, dt=None):
             "Себет · №1 алып таста · Қос 2 айран · Себетті тазала · Тапсырыстарым · Басынан",
         )
     if has(
-        r"^(?:старт|/start|привет|салем|заново|сброс|новый заказ|отмена|басынан|кайтадан|меню)[!. ]*$"
+        r"^(?:старт|/start|привет|здравствуйте|салем|салеметсиз бе|заново|сброс|новый заказ|отмена|басынан|кайтадан|меню)[!. ]*$"
     ):
         reset()
         return welcome
@@ -791,6 +898,9 @@ def reply(d, text, dt=None):
             False,
             False,
         )
+    info = information(d, text)
+    if info:
+        return info
     action = basket(d, s, dt, t, reset)
     if action is not None:
         return action
@@ -941,7 +1051,7 @@ def reply(d, text, dt=None):
     ):
         return t(
             "Для защиты данных принимаю только вымышленный адрес, например «Тестовая 7».",
-            "Тек ойдан шығарылған мекенжай жазыңыз, мысалы «Тестовая 7».",
+            "Тек ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
         )
     clean = s
     for part in (tm, rel):
@@ -1003,7 +1113,7 @@ def reply(d, text, dt=None):
     if has("afsona family|афсона фэмили"):
         route = 5
     q = next((v for p, v in terms.items() if has(p)), None)
-    if has("торт адам"):
+    if has("торт адам|тортеумиз"):
         q = None
     exact = next(
         (x for x in items.values() if norm(x["name"]).strip() == s.strip("?!., ")), None
@@ -1158,7 +1268,7 @@ def reply(d, text, dt=None):
     if payment:
         d["pay"] = payment
     if addr:
-        d["address"] = "Тестовая " + addr[1]
+        d["address"] = t("Тестовая ", "Сынақ ") + addr[1]
     if tm or rel or has("ближайш|как можно|скорее|тезирек|жакын уакыт|сейчас"):
         at = dt + timedelta(minutes=int(rel[1] or rel[2]) if rel else 60)
         if tm:
@@ -1192,7 +1302,7 @@ def reply(d, text, dt=None):
             not change
             and not d.get("step")
             and not has(
-                "тамак|бирдене|что.нибудь|поесть|ужин|обед|ас керек|еда|тамаг|семь|компани"
+                "тамак|что.нибудь|поесть|ужин|обед|ас керек|еда|тамаг|семь|компани"
             )
             and not mode
             and not rel
@@ -1282,6 +1392,11 @@ def reply(d, text, dt=None):
             + " · "
             + (whykk if d.get("kk") else why)[i]
             + "\n"
+            + (
+                t("Набор укладывается в бюджет.\n", "Жиынтық бюджетке сай.\n")
+                if "budget" in d and total(cart) <= d["budget"]
+                else ""
+            )
             + detail(cart)
             + "\n"
             + t("На ", "Адам саны ")
@@ -1292,8 +1407,8 @@ def reply(d, text, dt=None):
         )
         if d.get("mild"):
             prefix += t(
-                "По меню неострое. Уточнит оператор.\n",
-                "Мәзірде ащы емес. Оператор нақтылайды.\n",
+                "По меню неострое.\n",
+                "Мәзір бойынша ащы емес.\n",
             )
         if d.get("avoid"):
             prefix += t(
@@ -1514,7 +1629,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         return ask(
             "address",
             cost + ". Только вымышленный адрес, например «Тестовая 7».",
-            cost + ". Ойдан шығарылған мекенжай жазыңыз, мысалы «Тестовая 7».",
+            cost + ". Ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
         )
     if not d.get("time"):
         at = suggested_slot(i, dt, mode)
@@ -1558,7 +1673,30 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
     )
     if d.get("avoid"):
         summary += t("\nПроверить состав!", "\nҚұрамды тексеру керек!")
-    if confirm and d.get("ready") == summary:
+    # A language switch changes the receipt wording but never the accepted terms.
+    terms_key = [
+        i,
+        dict(cart),
+        detail(cart),
+        amount,
+        fee,
+        full,
+        mode,
+        z,
+        loc,
+        at.isoformat(),
+        d["pay"],
+        d.get("avoid", []),
+    ]
+    if (
+        confirm
+        and d.get("ready")
+        and (
+            d.get("ready_key") == terms_key
+            if "ready_key" in d
+            else d["ready"] == summary
+        )
+    ):
         code = "A" + secrets.token_hex(4).upper()
         event = dict(
             id=code, summary=summary, check=d.get("avoid", []), cart=cart, kind="order"
@@ -1599,6 +1737,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             "Итог изменился. Проверьте сумму ещё раз.\n",
             "Сома өзгерді. Қайта тексеріңіз.\n",
         )
+    d["ready_key"] = terms_key
     d["ready"] = summary
     return ask(
         "confirm",

@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 from bot import reply, now, names
-import service, sys, intent_ai
+import service, sys, intent_ai, bot
+from copy import deepcopy
 
 base = Path(__file__).resolve().parent
 load_dotenv(base / ".env")
@@ -163,7 +164,11 @@ def conversation(c, sid, d, msg, dt):
 
 @app.get("/health/ai")
 def ai_health():
-    return {"enabled": bool(intent_ai.limit())}
+    return {
+        "enabled": bool(intent_ai.limit()),
+        "last_result": intent_ai.last_result,
+        "channel": "vonage",
+    }
 
 
 def prepare_hint(sid, mid, text):
@@ -197,7 +202,84 @@ def prepare_hint(sid, mid, text):
         return None
 
 
-def handle(sid, msg, mid=None, phone=None, hint=None):
+def with_history(c, sid, d, msg, dt):
+    p = words(msg)
+    undo = re.fullmatch(
+        r"(?:(?:я )?не просил менять корзину )?(?:верни(?:те)?|восстанови|вернуть) (?:мне )?(?:предыдущую корзину|прошлую корзину|предыдущий заказ|как было)|отмени последнее изменение|откат|алдынгы себетти кайтар|бурынгы себетти кайтар",
+        p,
+    )
+    if undo and not d.get("blocked"):
+        prev = d.get("undo")
+        t = lambda ru, kk: kk if d.get("kk") else ru
+        if not prev:
+            return (
+                t(
+                    "Нет сохранённой предыдущей корзины. Текущий заказ не менял.",
+                    "Алдыңғы себет сақталмаған. Тапсырыс өзгерген жоқ.",
+                )
+                + " "
+                + bot.prompt(d, t)
+            )
+        if any(
+            k not in items or not bot.ok(items[k], prev) or not bot.ok(items[k], d)
+            for k in prev["cart"]
+        ):
+            return t(
+                "Не могу вернуть прежний набор. Проверьте наличие и ограничения.",
+                "Бұрынғы жиынтықты қайтару мүмкін емес. Шектеулерді тексеріңіз.",
+            )
+        keep = {k: d[k] for k in ("kk", "last") if k in d}
+        d.clear()
+        d.update(prev, **keep, step="edit", offered=True)
+        return t(
+            "Вернул предыдущую корзину. Проверьте итог.\n",
+            "Алдыңғы себет қалпына келді. Соманы тексеріңіз.\n",
+        ) + bot.basket(d, "корзина", dt, t, lambda: None)
+    old = deepcopy(
+        {
+            k: d[k]
+            for k in (
+                "cart",
+                "r",
+                "n",
+                "budget",
+                "q",
+                "protein",
+                "route",
+                "mild",
+                "hot",
+                "avoid",
+                "kids",
+                "hearty",
+                "exact",
+            )
+            if k in d
+        }
+    )
+    result = conversation(c, sid, d, msg, dt)
+    if (
+        old.get("cart")
+        and d.get("cart")
+        and old["cart"] != d["cart"]
+        and not d.get("blocked")
+        and not d.get("event")
+    ):
+        d["undo"] = old
+    return result
+
+
+def text_needed(sid):
+    with closing(connect()) as c, c:
+        scope(c)
+        row = sql(c, "SELECT data FROM chats WHERE sid=?", (sid,)).fetchone()
+    return (
+        "Мәтін жіберіңіз."
+        if row and json.loads(row[0]).get("kk")
+        else "Пришлите текст."
+    )
+
+
+def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
     stamp = int(time.time())
     with closing(connect()) as c, c:
         scope(c)
@@ -232,9 +314,14 @@ def handle(sid, msg, mid=None, phone=None, hint=None):
                 d.update(step="edit", offered=True)
         service.remember(c, sid, phone, stamp)
         with service.catalog(c):
+            d["kk"] = bot.language(
+                msg, d.get("kk", locale and locale.get("lang") == "kk") or False
+            )
             if phone and hint and hint[0] == row:
                 msg = intent_ai.enrich(msg, d, hint[1])
-            answer = conversation(c, sid, d, msg[:600], now())
+            answer = with_history(c, sid, d, msg[:600], now())
+            if locale is not None:
+                locale["lang"] = "kk" if d.get("kk") else "ru"
         event = d.pop("event", None)
         if topic := d.pop("ticket", None):
             event = dict(
@@ -335,7 +422,9 @@ def web(b: Input, req: Request, res: Response):
     res.set_cookie(
         "mkbot", sid, httponly=True, samesite="strict", secure=req.url.scheme == "https"
     )
-    return {"answer": handle("web:" + sid, b.message)}
+    locale = {"lang": req.headers.get("X-Chat-Language", "ru")}
+    result = handle("web:" + sid, b.message, locale=locale)
+    return {"answer": result, **locale}
 
 
 @app.post("/whatsapp")
@@ -361,7 +450,7 @@ async def whatsapp(req: Request):
 
     result = MessagingResponse()
     if not form.get("Body"):
-        answer = "Пришлите текст / Мәтін жіберіңіз."
+        answer = text_needed(digest(form["From"]))
     else:
         answer = handle(digest(form["From"]), form["Body"], digest(form["MessageSid"]))
     callback = os.environ["WEBHOOK_URL"].rstrip("/") + "/status"
@@ -449,11 +538,7 @@ def send_meta(message, phone_id, version):
     if sent("sent:" + key):
         return
     text = message.get("text", {}).get("body", "")
-    answer = (
-        handle(digest(sender), text, key)
-        if text
-        else "Пришлите текст / Мәтін жіберіңіз."
-    )
+    answer = handle(digest(sender), text, key) if text else text_needed(digest(sender))
     try:
         r = requests.post(
             f"https://graph.facebook.com/{version}/{phone_id}/messages",
@@ -622,7 +707,7 @@ def _v_send(data):
         ):
             answer = handle(digest(sender), text, key, phone=sender, hint=hint)
         else:
-            answer = "Пришлите текст / Мәтін жіберіңіз."
+            answer = text_needed(digest(sender))
         send_text(sender, answer)
         sent("vs:" + key, True)
 

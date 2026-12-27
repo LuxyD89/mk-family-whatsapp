@@ -156,11 +156,7 @@ def catalog(c):
 
 def question(c, sid, d, msg, dt):
     p = bot.words(msg)
-    kk = bool(
-        d.get("kk")
-        or re.search("[әғқңөұүі]", msg.lower())
-        or p in ("статусым", "куйи", "калай толеймин")
-    )
+    kk = d["kk"] = bot.language(msg, d.get("kk", False))
 
     def t(a, b):
         return b if kk else a
@@ -170,6 +166,9 @@ def question(c, sid, d, msg, dt):
 
     if re.search("аллерг|анафил|оператор|кунжут|арахис|кунжит", p):
         return None
+    info = bot.information(d, msg)
+    if info:
+        return info
     if d.get("cart") and not d.get("blocked"):
         if re.search("сусын|напит|айран|сок ", p) and re.search(
             "сколько|цена|стоит|канша|багасы", p
@@ -207,7 +206,7 @@ def question(c, sid, d, msg, dt):
             p,
         ):
             d["kk"] = "себет" in p
-            return bot.reply(d, "корзина", dt)
+            return bot.reply(d, "себет" if d["kk"] else "корзина", dt)
         if re.search(
             "почему|какой ресторан|что есть похожее|какая альтернатива|неге осы", p
         ):
@@ -236,7 +235,7 @@ def question(c, sid, d, msg, dt):
                 + resume()
             )
         if re.fullmatch(r"(?:еки|екі|два) айран(?:а)? (?:добавь|кос)", p):
-            return bot.reply(d, "добавь 2 айрана", dt)
+            return bot.reply(d, "кос 2 айран" if kk else "добавь 2 айрана", dt)
         if re.search("доставка тегин|тегин жеткизу", p):
             p = "жеткизу канша"
     if re.search(r"\d[\d ()+-]{8,}\d", msg) and not re.fullmatch(
@@ -325,7 +324,7 @@ def question(c, sid, d, msg, dt):
         )
     )
     if p in ("оплата при получении", "при получении") and d.get("step") == "payment":
-        return bot.reply(d, "наличные", dt)
+        return bot.reply(d, "қолма-қол" if kk else "наличные", dt)
     if p in (
         "оплата при получении",
         "оплата картой",

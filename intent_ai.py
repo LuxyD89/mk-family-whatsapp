@@ -144,7 +144,12 @@ def eligible(text):
     return not (any(re.search(p, s) for p in bot.terms) and len(s.split()) < 5)
 
 
+last_result = "not_called"
+
+
 def infer(text):
+    global last_result
+    last_result = "pending"
     try:
         response = requests.post(
             "https://api.openai.com/v1/responses",
@@ -169,6 +174,7 @@ def infer(text):
             allow_redirects=False,
         )
         response.raise_for_status()
+        last_result = "invalid_response"
         result = response.json()
         if result["status"] != "completed":
             return None
@@ -187,6 +193,7 @@ def infer(text):
             or any(plan[k] not in v for k, v in FIELDS.items())
         ):
             return None
+        last_result = "parsed" if plan["intent"] == "food" else "other"
         print("MK_AI parsed", flush=True)
         return plan if plan["intent"] == "food" else None
     except (
@@ -196,6 +203,7 @@ def infer(text):
         KeyError,
         AttributeError,
     ) as exc:
+        last_result = "error"
         print(
             "MK_AI fallback",
             getattr(getattr(exc, "response", None), "status_code", type(exc).__name__),
@@ -253,5 +261,13 @@ def enrich(text, d, plan):
     ):
         return text
     return " ".join(
-        [text, "тамак керек" if plan["language"] == "kk" else "хочу поесть", *extra]
+        [
+            text,
+            (
+                "тамак керек"
+                if bot.language(text, d.get("kk", plan["language"] == "kk"))
+                else "хочу поесть"
+            ),
+            *extra,
+        ]
     )
