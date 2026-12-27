@@ -393,6 +393,90 @@ def answer_kind(s):
                 return kind
 
 
+def offer_decision(d, s):
+    """Only accept a whole reply referring to the current, priced add-on."""
+    k = d.get("offer")
+    if (
+        d.get("step") != "offer"
+        or not k
+        or k not in items
+        or "?" in s
+        or "👎" in s
+        or "❌" in s
+    ):
+        return
+    p = words(s)
+    x = items[k]
+    targets = [re.escape(words(x["name"])), "его", "ее", "это", "оны"]
+    if x["kind"] == "drink":
+        targets += ["напиток", "напитка", "попить", "сусын", "сусынды"]
+    elif x["kind"] == "dessert":
+        targets += ["десерт", "татти"]
+    target = "(?:" + "|".join(targets) + ")"
+    p = " ".join(re.sub(r"\b(?:пожалуйста|пж|рахмет|спасибо)\b", "", p).split())
+    if re.fullmatch(
+        rf"(?:да )?(?:нет |не надо |без )?(?:не добавляй |не нужно )?{target} (?:не нужен|не надо|не нужно|керек емес|коспа)",
+        p,
+    ) or re.fullmatch(rf"(?:нет |да )?(?:не добавляй|не надо|без) {target}", p):
+        return False
+    action = r"(?:добавь|добавьте|добавить|давай|давайте|беру|возьму|бери|хочу|кос|косшы|косыныз)"
+    if re.fullmatch(
+        rf"(?:(?:да+|ага|конечно|ок|хорошо|иа|ия|жарайды|давай) )?(?:{action}(?: мне)?(?: {target})?|{target} {action}(?:шы)?|{target} аламын)",
+        p,
+    ):
+        return True
+    if re.fullmatch(rf"(?:да|ага|ия|иа|конечно) {target}", p):
+        return True
+
+
+def restaurant_reason(d, t):
+    cart = d["cart"]
+    i = d["r"]
+    amount = total(cart)
+    mains = [items[k] for k in cart if items[k]["kind"] == "main"]
+    count = sum(n for k, n in cart.items() if items[k]["kind"] == "main")
+    matches = count == d.get("n") and count > 0
+    chicken = matches and all(x["tag"] == "chicken" for x in mains)
+    mild = (
+        matches
+        and d.get("mild")
+        and all(x["spiciness"] == "неострое" and not x["spiciness_note"] for x in mains)
+    )
+    if chicken and mild:
+        reason = t(
+            f"В {names[i]} каждому можно взять неострое блюдо из курицы.",
+            f"{names[i]} мәзірінен әр адамға ащы емес тауық тағамын таңдадым.",
+        )
+    elif matches:
+        food = t("по одному блюду", "бір тағамнан")
+        if chicken:
+            food = t("по одному блюду из курицы", "бір тауық тағамынан")
+        if mild:
+            food = t(
+                "по одному неострому блюду" + (" из курицы" if chicken else ""),
+                "бір ащы емес " + ("тауық тағамынан" if chicken else "тағамнан"),
+            )
+        reason = t(
+            f"В {names[i]} нашлось {food} на каждого.",
+            f"{names[i]} мәзірінен әр адамға {food} таңдадым.",
+        )
+    else:
+        reason = t(
+            f"Выбрал {names[i]} — это {why[i]}.",
+            f"{names[i]} мейрамханасын таңдадым — {whykk[i]}.",
+        )
+    budget = d.get("budget")
+    cost = cash(amount)
+    if budget and amount <= budget:
+        reason += t(
+            f" Весь набор стоит {cost} при бюджете {cash(budget)}.",
+            f" {d['n']} адамға {cost}. Бюджетіңіз — {cash(budget)}.",
+        )
+    else:
+        reason += t(f" Еда обойдётся в {cost}.", f" Тағамдар құны — {cost}.")
+    return reason + "\n" + prompt(d, t)
+
+
 def prompt(d, t):
     hints = {
         "time": (
@@ -407,7 +491,10 @@ def prompt(d, t):
             "Подтвердить этот демо-заказ? «Да», «нет» или «отмена».",
             "Сынақ тапсырысын растайсыз ба? «Иә», «жоқ» немесе «басынан».",
         ),
-        "mode": ("Самовывоз или доставка?", "Өзіңіз аласыз ба, әлде жеткізу керек пе?"),
+        "mode": (
+            "Вам удобнее самовывоз или доставка?",
+            "Өзіңіз аласыз ба, әлде жеткізу керек пе?",
+        ),
         "zone": ("По городу или за город?", "Қала ішінде ме, әлде қала сыртында ма?"),
         "address": (
             "Укажите вымышленный адрес, например «Тестовая 7».",
@@ -421,6 +508,12 @@ def prompt(d, t):
             "«Рәсімдеу», «себет» немесе «басынан» деп жазыңыз.",
         ),
     }
+    if d.get("step") == "offer" and d.get("offer") in items:
+        x = items[d["offer"]]
+        return t(
+            f'Добавить «{x["name"]}» за {cash(x["price_kzt"])}?',
+            f'«{x["name"]}» қосайық па? Бағасы — {cash(x["price_kzt"])}.',
+        )
     at = d.get("proposed")
     return t(
         *hints.get(d.get("step"), ("Что хотите заказать?", "Не тапсырыс бересіз?"))
@@ -779,16 +872,31 @@ def reply(d, text, dt=None):
     )
     if words(s) in ("отмена", "отменить", "стоп", "басынан", "заново"):
         reset()
-        return t("Корзина очищена. ", "Себет тазаланды. ") + welcome
+        return t(
+            "Начнём заново. Что хотите заказать?",
+            "Басынан бастайық. Не жегіңіз келеді?",
+        )
     if d.get("cart") and words(s) in (
         "привет",
         "салем",
+        "салеметсиз бе",
         "меню",
         "здравствуйте",
         "старт",
         "start",
     ):
-        return t("Ваша корзина сохранена. ", "Себет сақталды. ") + prompt(d, t)
+        return (
+            t(
+                "Здравствуйте! В корзине остались блюда на ",
+                "Сәлем! Себеттегі тағамдардың құны — ",
+            )
+            + cash(total(d["cart"]))
+            + t(
+                ". Для нового заказа напишите «заново».\n",
+                ". Жаңа тапсырыс үшін «басынан» деп жазыңыз.\n",
+            )
+            + prompt(d, t)
+        )
     if words(s) in ("помощь", "команды", "help", "комек"):
         return t(
             "Корзина · Убери №1 · Добавь 2 айрана · Очисти корзину · Мои заказы · Повтори заказ · Заново",
@@ -901,6 +1009,32 @@ def reply(d, text, dt=None):
     info = information(d, text)
     if info:
         return info
+    if d.get("cart") and re.fullmatch(
+        r"(?:а )?(?:почему (?:именно )?(?:этот ресторан|этот вариант|ты выбрал этот ресторан)|неге (?:дал )?осы(?: мейрамхана)?)",
+        words(s),
+    ):
+        return restaurant_reason(d, t)
+    # A delivery preference can accompany an answer about the add-on.
+    combined = re.fullmatch(
+        r"(.+?)\s+(?:и )?(?:мне )?(доставка|доставку|самовывоз|жеткизу|озим аламын)",
+        words(s),
+    )
+    decision = offer_decision(d, s)
+    if combined and not any(x in s for x in ("?", "❌", "👎")):
+        explicit = offer_decision(d, combined[1])
+        if explicit is not None:
+            d["mode"] = (
+                "pickup" if combined[2] in ("самовывоз", "озим аламын") else "delivery"
+            )
+            decision = explicit
+    if decision is not None:
+        s = "да" if decision else "нет"
+    elif (
+        d.get("offer")
+        and any(x in s for x in ("?", "❌", "👎"))
+        and re.search("добав|кос|давай", s)
+    ):
+        return prompt(d, t)
     action = basket(d, s, dt, t, reset)
     if action is not None:
         return action
@@ -1197,13 +1331,13 @@ def reply(d, text, dt=None):
             d["cart"][k] = 1
             d["approved"] = total(d["cart"])
             prefix = (
-                t("Добавлено. ", "Қосылды. ")
+                t("Добавил ", "Қосылды — ")
                 + items[k]["name"]
                 + " · "
                 + cash(items[k]["price_kzt"])
                 + t(". Итого ", ". Барлығы ")
                 + cash(total(d["cart"]))
-                + "\n"
+                + ".\n"
             )
         else:
             d["declined"] = True
@@ -1401,7 +1535,7 @@ def reply(d, text, dt=None):
             + "\n"
             + t("На ", "Адам саны ")
             + str(d["n"])
-            + " · "
+            + t(" чел. — ", " · ")
             + cash(total(cart))
             + "\n"
         )
@@ -1464,7 +1598,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
                 anchor = at - timedelta(minutes=60)
             first = nearest(i, anchor, mode)
             at = suggested_slot(i, anchor, mode)
-            if first != at:
+            if first != at and d.get("step") != "time":
                 out += (
                     t("Ближайшее время ", "Ең ерте уақыт ")
                     + first.strftime("%d.%m %H:%M")
@@ -1472,7 +1606,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
                 )
             out += (
                 t(
-                    "Не успеем. Минимум 60 минут с учётом работы кухни и доставки. Предлагаю ",
+                    "Не успеем. На заказ нужно минимум 60 минут. Предлагаю ",
                     "Үлгермейміз. Кемінде 60 минут керек. Ұсынылатын уақыт ",
                 )
                 + at.strftime("%d.%m %H:%M")
@@ -1481,8 +1615,8 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             d["proposed"] = at.isoformat()
             return ask(
                 "time",
-                "Подходит? Напишите «да» или другое время.",
-                "Жарай ма? «Иә» немесе басқа уақыт жазыңыз.",
+                "Вам подходит?",
+                "Осы уақыт ыңғайлы ма?",
             )
     elif d.get("step") == "time" and d.get("proposed") and yes:
         d["time"] = d.pop("proposed")
@@ -1554,12 +1688,12 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
                 + x["name"]
                 + " · "
                 + cash(x["price_kzt"])
-                + t("? С едой получится ", "? Барлығы ")
+                + t("? С ним выйдет ", "? Барлығы ")
                 + cash(new)
             )
             if new > d.get("budget", 10**9):
                 out += t(" (выше бюджета)", " (бюджеттен жоғары)")
-            return ask("offer", ". Да или нет?", ". Иә немесе жоқ?")
+            return ask("offer", ".", ".")
     if d.get("offer") and not out:
         return ask(
             "offer",
@@ -1569,7 +1703,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
     if not mode:
         return ask(
             "mode",
-            "Самовывоз или доставка?",
+            "Вам удобнее самовывоз или доставка?",
             "Өзіңіз аласыз ба, әлде жеткізу керек пе?",
         )
     if (
@@ -1628,7 +1762,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
     if mode == "delivery" and not d.get("address"):
         return ask(
             "address",
-            cost + ". Только вымышленный адрес, например «Тестовая 7».",
+            cost + ". Для теста укажите вымышленный адрес, например «Тестовая 7».",
             cost + ". Ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
         )
     if not d.get("time"):
@@ -1636,9 +1770,9 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         d["proposed"] = at.isoformat()
         return ask(
             "time",
-            "Предлагаю время "
-            + at.strftime("%d.%m %H:%M")
-            + ". Подходит? Или укажите ЧЧ:ММ.",
+            ("Можем привезти " if mode == "delivery" else "Можно забрать заказ ")
+            + at.strftime("%d.%m в %H:%M")
+            + ". Вам подходит?",
             "Ұсынылатын уақыт "
             + at.strftime("%d.%m %H:%M")
             + ". Жарай ма? Немесе уақытты жазыңыз.",
@@ -1651,7 +1785,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         )
         return ask(
             "payment",
-            "Как оплатите? Наличные при получении или Kaspi / карта после принятия. Демо, деньги переводить не нужно.",
+            "Как оплатите? Можно наличными при получении, через Kaspi или картой. Это демо, деньги переводить не нужно.",
             "Төлем түрі қандай? Алғанда қолма-қол немесе қабылдаған соң Kaspi / карта. Сынақ, ақша аудармаңыз.",
         )
     at = datetime.fromisoformat(d["time"])

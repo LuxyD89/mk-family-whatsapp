@@ -368,7 +368,9 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 
 @app.get("/")
 def home():
-    return FileResponse(base / "chat.html")
+    return FileResponse(
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.3"}
+    )
 
 
 def twilio_configured():

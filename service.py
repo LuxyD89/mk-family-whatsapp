@@ -208,22 +208,10 @@ def question(c, sid, d, msg, dt):
             d["kk"] = "себет" in p
             return bot.reply(d, "себет" if d["kk"] else "корзина", dt)
         if re.search(
-            "почему|какой ресторан|что есть похожее|какая альтернатива|неге осы", p
-        ):
-            i = d["r"]
-            return (
-                bot.names[i]
-                + " · "
-                + (bot.whykk if kk else bot.why)[i]
-                + "\n"
-                + bot.detail(d["cart"])
-                + "\n"
-                + t("На ", "Адам саны ")
-                + str(d.get("n", 1))
-                + " · "
-                + bot.cash(bot.total(d["cart"]))
-                + resume()
-            )
+            r"почему (?:именно |вы |ты |выбран |выбрали |выбрал )*(?:этот|этот ресторан|такой|его|именно|здесь)|какой ресторан|почему выбрал|неге (?:дал )?осы|неликтен осы",
+            p,
+        ) or p in ("почему", "а почему", "неге"):
+            return bot.restaurant_reason(d, t)
         if d.get("step") == "limit" and re.search(
             "хватит|реально|денег нет|что можно|не жетеди", p
         ):
