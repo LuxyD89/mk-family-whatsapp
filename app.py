@@ -13,28 +13,180 @@ from bot import reply, now
 base = Path(__file__).resolve().parent
 load_dotenv(base / ".env")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+import re
+from bot import words, detail, items
+from datetime import datetime, timedelta
+
 db = os.getenv("DATABASE_PATH", "orders.sqlite3")
-with closing(sqlite3.connect(db)) as c:
-    c.executescript("""CREATE TABLE IF NOT EXISTS chats(sid TEXT PRIMARY KEY, data TEXT, stamp INT);
- CREATE TABLE IF NOT EXISTS inbox(code TEXT PRIMARY KEY, data TEXT, stamp INT);
- CREATE TABLE IF NOT EXISTS seen(mid TEXT PRIMARY KEY, answer TEXT, stamp INT);""")
+pg = os.getenv("DATABASE_URL", "").strip()
+
+
+def connect():
+    if not pg:
+        return sqlite3.connect(db, timeout=6)
+    import psycopg
+
+    return psycopg.connect(
+        pg, connect_timeout=8, prepare_threshold=None, sslmode="require"
+    )
+
+
+def sql(c, query, params=()):
+    return c.execute(query.replace("?", "%s") if pg else query, params)
+
+
+schema = (
+    "CREATE TABLE IF NOT EXISTS chats(sid TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
+    "CREATE TABLE IF NOT EXISTS inbox(code TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
+    "CREATE TABLE IF NOT EXISTS seen(mid TEXT PRIMARY KEY, answer TEXT, stamp BIGINT)",
+    "CREATE TABLE IF NOT EXISTS history(code TEXT PRIMARY KEY,sid TEXT NOT NULL, snapshot TEXT NOT NULL,stamp BIGINT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS history_user ON history(sid,stamp DESC)",
+)
+
+
+def scope(c):
+    if pg:
+        c.execute("SET LOCAL search_path TO mk_family")
+
+
+with closing(connect()) as c, c:
+    if pg:
+        c.execute("CREATE SCHEMA IF NOT EXISTS mk_family")
+        scope(c)
+    for ddl in schema:
+        c.execute(ddl)
+
+
+def sent(key, save=False):
+    with closing(connect()) as c, c:
+        scope(c)
+        if save:
+            sql(
+                c,
+                "INSERT INTO seen VALUES (?,?,?) ON CONFLICT(mid) DO NOTHING",
+                (key, "", int(time.time())),
+            )
+        else:
+            return sql(c, "SELECT 1 FROM seen WHERE mid=?", (key,)).fetchone()
+
+
+def conversation(c, sid, d, msg, dt):
+    p = words(msg)
+    page = re.fullmatch(
+        r"(?:история(?: заказов)?|мои заказы|покажи мои заказы|тапсырыстарым)(?: (\d{1,5}))?",
+        p,
+    )
+
+    def t(ru, kk):
+        return kk if d.get("kk") or "тапсырыстарым" in p else ru
+
+    if page:
+        n = max(1, int(page[1] or 1))
+        rows = sql(
+            c,
+            "SELECT code,snapshot,stamp FROM history WHERE sid=? ORDER BY stamp DESC,code DESC LIMIT 6 OFFSET ?",
+            (sid, (n - 1) * 5),
+        ).fetchall()
+        if not rows:
+            return t("Здесь пока нет заказов.", "Тапсырыстар жоқ.")
+        if d.get("ready"):
+            d.pop("ready")
+            d["step"] = "edit"
+        out = [t("Ваши демо-заказы", "Сынақ тапсырыстарыңыз")]
+        for code, raw, stamp in rows[:5]:
+            h = json.loads(raw)
+            date = datetime.fromtimestamp(stamp, dt.tzinfo)
+            out.append(f'{date:%d.%m.%y} №{code} · {h["restaurant"]} · {h["total"]}')
+        out.append(t("Открыть — «заказ №", "Ашу — «тапсырыс №") + rows[0][0] + "»")
+        if len(rows) > 5:
+            out.append(t("Далее — история ", "Келесі — тапсырыстарым ") + str(n + 1))
+        return "\n".join(out)
+    m = re.fullmatch(
+        r"(заказ|тапсырыс|повтори заказ|повторить заказ|кайтала) ([a-f0-9]{6})", p
+    )
+    yesterday = p in (
+        "повтори вчерашний заказ",
+        "вчерашний заказ",
+        "повторить вчерашний заказ",
+    )
+    if m or yesterday:
+        if m:
+            row = sql(
+                c,
+                "SELECT snapshot FROM history WHERE sid=? AND code=?",
+                (sid, m[2].upper()),
+            ).fetchone()
+        else:
+            end = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+            row = sql(
+                c,
+                "SELECT snapshot FROM history WHERE sid=? AND stamp>=? AND stamp<? ORDER BY stamp DESC LIMIT 1",
+                (sid, int((end - timedelta(days=1)).timestamp()), int(end.timestamp())),
+            ).fetchone()
+        if not row:
+            return t("Заказ не найден в вашей истории.", "Тапсырыс табылмады.")
+        h = json.loads(row[0])
+        if m and m[1] in ("заказ", "тапсырыс"):
+            if d.get("ready"):
+                d.pop("ready")
+                d["step"] = "edit"
+            return (
+                h["receipt"]
+                + "\n"
+                + t("Повторить — «повтори заказ №", "Қайталау — «қайтала №")
+                + m[2].upper()
+                + "»"
+            )
+        if d.get("cart") or d.get("blocked"):
+            return t(
+                "Сначала завершите текущий заказ или напишите «заново».",
+                "Алдымен «басынан» деп жазыңыз.",
+            )
+        if any(k not in items for k in h["order"]["cart"]):
+            return t("Меню изменилось, выберите блюда заново.", "Мәзір өзгерді.")
+        trial = dict(d, last=h["order"])
+        result = reply(trial, "как в прошлый раз", dt)
+        if trial.get("cart"):
+            trial["last"] = d.get("last", h["order"])
+            d.update(trial)
+        return result
+    return reply(d, msg, dt)
 
 
 def handle(sid, msg, mid=None):
     stamp = int(time.time())
-    with closing(sqlite3.connect(db, timeout=6)) as c, c:
-        c.execute("BEGIN IMMEDIATE")
-        for table in ["chats", "inbox", "seen"]:
-            c.execute(f"DELETE FROM {table} WHERE stamp<?", (stamp - 259200,))
+    with closing(connect()) as c, c:
+        scope(c)
+        if pg:
+            sql(c, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", (sid,))
+        else:
+            c.execute("BEGIN IMMEDIATE")
+        for table, days in (("inbox", 3), ("seen", 3), ("chats", 30)):
+            sql(c, f"DELETE FROM {table} WHERE stamp<?", (stamp - days * 86400,))
         if mid:
-            row = c.execute("SELECT answer FROM seen WHERE mid=?", (mid,)).fetchone()
+            row = sql(c, "SELECT answer FROM seen WHERE mid=?", (mid,)).fetchone()
             if row:
                 return row[0]
-        row = c.execute("SELECT data,stamp FROM chats WHERE sid=?", (sid,)).fetchone()
+        row = sql(c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)).fetchone()
         d = json.loads(row[0]) if row else {}
         if row and stamp - row[1] > 1800:
-            d = {k: v for k, v in d.items() if k == "last"}
-        answer = reply(d, msg[:600], now())
+            if stamp - row[1] > 7 * 86400:
+                d = {k: v for k, v in d.items() if k in ("last", "kk")}
+            elif d.get("cart") and not d.get("blocked"):
+                for k in (
+                    "ready",
+                    "time",
+                    "proposed",
+                    "address",
+                    "pay",
+                    "mode",
+                    "zone",
+                    "offer",
+                    "approved",
+                ):
+                    d.pop(k, None)
+                d.update(step="edit", offered=True)
+        answer = conversation(c, sid, d, msg[:600], now())
         event = d.pop("event", None)
         if topic := d.pop("ticket", None):
             event = dict(
@@ -46,15 +198,32 @@ def handle(sid, msg, mid=None):
             )
             answer += " #" + event["id"]
         if event:
-            c.execute(
+            sql(
+                c,
                 "INSERT INTO inbox VALUES (?,?,?)",
                 (event["id"], json.dumps(event, ensure_ascii=False), stamp),
             )
-        c.execute(
-            "INSERT OR REPLACE INTO chats VALUES (?,?,?)", (sid, json.dumps(d), stamp)
+            if event["kind"] == "order":
+                lines = event["summary"].splitlines()
+                # Retain products and totals, never the demo address or payment details.
+                history = dict(
+                    order=d["last"],
+                    restaurant=lines[0],
+                    total=lines[-1],
+                    receipt="\n".join([lines[0], detail(event["cart"]), lines[-1]]),
+                )
+                sql(
+                    c,
+                    "INSERT INTO history VALUES (?,?,?,?)",
+                    (event["id"], sid, json.dumps(history, ensure_ascii=False), stamp),
+                )
+        sql(
+            c,
+            "INSERT INTO chats VALUES (?,?,?) ON CONFLICT(sid) DO UPDATE SET data=excluded.data, stamp=excluded.stamp",
+            (sid, json.dumps(d), stamp),
         )
         if mid:
-            c.execute("INSERT INTO seen VALUES (?,?,?)", (mid, answer, stamp))
+            sql(c, "INSERT INTO seen VALUES (?,?,?)", (mid, answer, stamp))
         return answer
 
 
@@ -67,6 +236,7 @@ def home():
 def health():
     return {
         "ok": True,
+        "storage": "postgresql" if pg else "sqlite",
         "twilio_configured": all(
             os.getenv(k)
             for k in (
@@ -140,8 +310,15 @@ async def whatsapp_status(req: Request):
         raise HTTPException(403)
     status = form.get("MessageStatus") or form.get("SmsStatus")
     if status not in {
-        "accepted", "queued", "sending", "sent", "delivered", "read",
-        "failed", "undelivered", "canceled",
+        "accepted",
+        "queued",
+        "sending",
+        "sent",
+        "delivered",
+        "read",
+        "failed",
+        "undelivered",
+        "canceled",
     }:
         status = "unknown"
     error = str(form.get("ErrorCode") or "")
@@ -157,18 +334,25 @@ import re
 import requests
 from starlette.concurrency import run_in_threadpool
 
+
 class MetaQueryFilter(logging.Filter):
     def filter(self, record):
         return "/meta?" not in record.getMessage()
 
+
 logging.getLogger("uvicorn.access").addFilter(MetaQueryFilter())
+
 
 @app.get("/meta")
 def verify_meta(req: Request):
     params = req.query_params
     key = os.getenv("META_VERIFY_TOKEN", "")
-    if not key or params.get("hub.mode") != "subscribe" or not hmac.compare_digest(
-        params.get("hub.verify_token", "").encode(), key.encode()
+    if (
+        not key
+        or params.get("hub.mode") != "subscribe"
+        or not hmac.compare_digest(
+            params.get("hub.verify_token", "").encode(), key.encode()
+        )
     ):
         raise HTTPException(403)
     return Response(params.get("hub.challenge", ""), media_type="text/plain")
@@ -178,72 +362,107 @@ def send_meta(message, phone_id, version):
     sender, mid = message.get("from", ""), message.get("id", "")
     if not re.fullmatch(r"[0-9]{6,16}", sender) or not mid:
         return
+
     def digest(value):
-        return hmac.new(os.environ["SESSION_SECRET"].encode(),
-                        ("meta:"+value).encode(), hashlib.sha256).hexdigest()
+        return hmac.new(
+            os.environ["SESSION_SECRET"].encode(),
+            ("meta:" + value).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
     key = digest(mid)
     # Single service instance. Deduplicate completed deliveries and reuse cached replies.
-    with closing(sqlite3.connect(db)) as c:
-        if c.execute("SELECT 1 FROM seen WHERE mid=?", ("sent:"+key,)).fetchone():
-            return
+    if sent("sent:" + key):
+        return
     text = message.get("text", {}).get("body", "")
-    answer = handle(digest(sender),text,key) if text else "Пришлите текст / Мәтін жіберіңіз."
+    answer = (
+        handle(digest(sender), text, key)
+        if text
+        else "Пришлите текст / Мәтін жіберіңіз."
+    )
     try:
         r = requests.post(
             f"https://graph.facebook.com/{version}/{phone_id}/messages",
-            headers={"Authorization":"Bearer "+os.environ["META_ACCESS_TOKEN"]},
-            json={"messaging_product":"whatsapp","to":sender,"type":"text",
-                  "text":{"body":answer}},timeout=8,allow_redirects=False)
+            headers={"Authorization": "Bearer " + os.environ["META_ACCESS_TOKEN"]},
+            json={
+                "messaging_product": "whatsapp",
+                "to": sender,
+                "type": "text",
+                "text": {"body": answer},
+            },
+            timeout=8,
+            allow_redirects=False,
+        )
     except requests.RequestException:
-        print("MK_META network_error",flush=True)
+        print("MK_META network_error", flush=True)
         raise HTTPException(502)
     if not 200 <= r.status_code < 300:
         try:
             code = int(r.json()["error"]["code"])
-        except (KeyError,ValueError,TypeError):
+        except (KeyError, ValueError, TypeError):
             code = 0
-        print(f"MK_META http={r.status_code} error={code}",flush=True)
+        print(f"MK_META http={r.status_code} error={code}", flush=True)
         if r.status_code == 429 or r.status_code >= 500:
             raise HTTPException(502)
         return
-    with closing(sqlite3.connect(db)) as c,c:
-        c.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",("sent:"+key,"",int(time.time())))
-    print("MK_META accepted",flush=True)
+    sent("sent:" + key, True)
 
 
 import threading
+
 meta_lock = threading.Lock()
+
 
 def process_meta(payload, phone_id, version):
     with meta_lock:
         for entry in payload.get("entry", []):
             for change in entry.get("changes", []):
                 v = change.get("value", {})
-                if change.get("field")!="messages" or str(v.get("metadata",{}).get("phone_number_id"))!=phone_id:
+                if (
+                    change.get("field") != "messages"
+                    or str(v.get("metadata", {}).get("phone_number_id")) != phone_id
+                ):
                     continue
-                for event in v.get("statuses",[]):
+                for event in v.get("statuses", []):
                     status = event.get("status")
-                    if status in ("sent","delivered","read","failed"):
-                        code=(event.get("errors") or [{}])[0].get("code")
-                        print(f"MK_META delivery={status} error={code if isinstance(code,int) else '-'}",flush=True)
-                for message in v.get("messages",[]):
-                    send_meta(message,phone_id,version)
+                    if status in ("sent", "delivered", "read", "failed"):
+                        code = (event.get("errors") or [{}])[0].get("code")
+                        print(
+                            f"MK_META delivery={status} error={code if isinstance(code,int) else '-'}",
+                            flush=True,
+                        )
+                for message in v.get("messages", []):
+                    send_meta(message, phone_id, version)
+
 
 @app.post("/meta")
 async def meta(req: Request):
-    phone_id=os.getenv("META_PHONE_NUMBER_ID","")
-    version=os.getenv("META_GRAPH_VERSION","")
-    if not (re.fullmatch(r"[0-9]+",phone_id) and re.fullmatch(r"v[0-9]+\.[0-9]+",version)
-            and all(os.getenv(k) for k in ["META_APP_SECRET","META_ACCESS_TOKEN","SESSION_SECRET"])):
+    phone_id = os.getenv("META_PHONE_NUMBER_ID", "")
+    version = os.getenv("META_GRAPH_VERSION", "")
+    if not (
+        re.fullmatch(r"[0-9]+", phone_id)
+        and re.fullmatch(r"v[0-9]+\.[0-9]+", version)
+        and all(
+            os.getenv(k)
+            for k in ["META_APP_SECRET", "META_ACCESS_TOKEN", "SESSION_SECRET"]
+        )
+    ):
         raise HTTPException(503)
-    raw=await req.body()
-    expected="sha256="+hmac.new(os.environ["META_APP_SECRET"].encode(),raw,hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected.encode(),req.headers.get("x-hub-signature-256","").encode()):
+    raw = await req.body()
+    expected = (
+        "sha256="
+        + hmac.new(
+            os.environ["META_APP_SECRET"].encode(), raw, hashlib.sha256
+        ).hexdigest()
+    )
+    if not hmac.compare_digest(
+        expected.encode(), req.headers.get("x-hub-signature-256", "").encode()
+    ):
         raise HTTPException(403)
-    payload=await req.json()
-    if payload.get("object")=="whatsapp_business_account":
-        await run_in_threadpool(process_meta,payload,phone_id,version)
-    return {"ok":True}
+    payload = await req.json()
+    if payload.get("object") == "whatsapp_business_account":
+        await run_in_threadpool(process_meta, payload, phone_id, version)
+    return {"ok": True}
 
 
 # Vonage Messages API Sandbox only. No endpoint for arbitrary outbound messages.
@@ -251,46 +470,70 @@ class SandboxLogFilter(logging.Filter):
     def filter(self, record):
         return "/vonage/" not in record.getMessage()
 
+
 logging.getLogger("uvicorn.access").addFilter(SandboxLogFilter())
 sandbox_lock = threading.Lock()
 sandbox_last = 0.0
 
+
 def vonage_missing():
-    keys = ("VONAGE_API_KEY", "VONAGE_API_SECRET", "VONAGE_WHATSAPP_FROM",
-            "VONAGE_WEBHOOK_TOKEN", "SESSION_SECRET")
+    keys = (
+        "VONAGE_API_KEY",
+        "VONAGE_API_SECRET",
+        "VONAGE_WHATSAPP_FROM",
+        "VONAGE_WEBHOOK_TOKEN",
+        "SESSION_SECRET",
+    )
     missing = [key for key in keys if not os.getenv(key, "").strip()]
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", os.getenv("VONAGE_WEBHOOK_TOKEN", "")):
+    if not re.fullmatch(
+        r"[A-Za-z0-9_-]{32,128}", os.getenv("VONAGE_WEBHOOK_TOKEN", "")
+    ):
         missing.append("VONAGE_WEBHOOK_TOKEN")
     if not re.fullmatch(r"[1-9][0-9]{6,14}", os.getenv("VONAGE_WHATSAPP_FROM", "")):
         missing.append("VONAGE_WHATSAPP_FROM")
     return sorted(set(missing))
+
 
 @app.get("/health/vonage")
 def v_health():
     missing = vonage_missing()
     return {"configured": not missing, "missing_or_invalid": missing}
 
+
 def v_send(data):
     global sandbox_last
     sender = str(data.get("from", ""))
     mid = data.get("message_uuid")
     source = os.environ["VONAGE_WHATSAPP_FROM"]
-    if (data.get("channel") != "whatsapp" or str(data.get("to")) != source
-            or sender == source or not re.fullmatch(r"[1-9][0-9]{6,14}", sender)
-            or not isinstance(mid,str) or not 1 <= len(mid) <= 128):
+    if (
+        data.get("channel") != "whatsapp"
+        or str(data.get("to")) != source
+        or sender == source
+        or not re.fullmatch(r"[1-9][0-9]{6,14}", sender)
+        or not isinstance(mid, str)
+        or not 1 <= len(mid) <= 128
+    ):
         print("MK_VONAGE ignored_inbound", flush=True)
         return
+
     def digest(value):
-        return hmac.new(os.environ["SESSION_SECRET"].encode(),
-                        ("vonage:" + value).encode(), hashlib.sha256).hexdigest()
+        return hmac.new(
+            os.environ["SESSION_SECRET"].encode(),
+            ("vonage:" + value).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
     key = digest(mid)
     with sandbox_lock:
-        with closing(sqlite3.connect(db)) as conn:
-            if conn.execute("SELECT 1 FROM seen WHERE mid=?", ("vs:"+key,)).fetchone():
-                return
+        if sent("vs:" + key):
+            return
         text = data.get("text")
-        if data.get("message_type") == "text" and isinstance(text,str) and text.strip():
-            answer = handle(digest(sender),text,key)
+        if (
+            data.get("message_type") == "text"
+            and isinstance(text, str)
+            and text.strip()
+        ):
+            answer = handle(digest(sender), text, key)
         else:
             answer = "Пришлите текст / Мәтін жіберіңіз."
         delay = sandbox_last + 1.05 - time.monotonic()
@@ -300,44 +543,64 @@ def v_send(data):
         try:
             response = requests.post(
                 "https://messages-sandbox.nexmo.com/v1/messages",
-                auth=(os.environ["VONAGE_API_KEY"].strip(), os.environ["VONAGE_API_SECRET"].strip()),
-                json={"from":source,"to":sender,"channel":"whatsapp",
-                      "message_type":"text","text":answer},
-                timeout=6, allow_redirects=False)
+                auth=(
+                    os.environ["VONAGE_API_KEY"].strip(),
+                    os.environ["VONAGE_API_SECRET"].strip(),
+                ),
+                json={
+                    "from": source,
+                    "to": sender,
+                    "channel": "whatsapp",
+                    "message_type": "text",
+                    "text": answer,
+                },
+                timeout=6,
+                allow_redirects=False,
+            )
         except requests.RequestException:
             print("MK_VONAGE network_error", flush=True)
             raise HTTPException(502)
-        print("MK_VONAGE outbound_http=%d" % response.status_code,flush=True)
+        print("MK_VONAGE outbound_http=%d" % response.status_code, flush=True)
         if response.status_code >= 500:
             raise HTTPException(502)
         if 200 <= response.status_code < 300:
-            with closing(sqlite3.connect(db)) as conn, conn:
-                conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",
-                             ("vs:"+key,"",int(time.time())))
+            sent("vs:" + key, True)
+
 
 @app.post("/vonage/{token}/{event}")
 def v_hook(token: str, event: str, data: dict):
     if vonage_missing():
         raise HTTPException(503)
-    if not secrets.compare_digest(token.encode(), os.environ["VONAGE_WEBHOOK_TOKEN"].encode()):
+    if not secrets.compare_digest(
+        token.encode(), os.environ["VONAGE_WEBHOOK_TOKEN"].encode()
+    ):
         raise HTTPException(403)
     if event == "inbound":
         v_send(data)
     elif event == "status":
         status = data.get("status")
-        if status in ("submitted","delivered","read","rejected","undeliverable","failed"):
-            print("MK_VONAGE delivery="+status, flush=True)
+        if status in (
+            "submitted",
+            "delivered",
+            "read",
+            "rejected",
+            "undeliverable",
+            "failed",
+        ):
+            print("MK_VONAGE delivery=" + status, flush=True)
     else:
         raise HTTPException(404)
-    return {"ok":True}
+    return {"ok": True}
 
 
 if __name__ == "__main__":
     import sys
 
     if "queue" in sys.argv:
-        with closing(sqlite3.connect(db)) as c:
-            for record, stamp in c.execute(
+        with closing(connect()) as c, c:
+            scope(c)
+            for record, stamp in sql(
+                c,
                 "SELECT data,stamp FROM inbox WHERE stamp>? ORDER BY stamp DESC LIMIT 30",
                 (time.time() - 259200,),
             ):
@@ -365,4 +628,3 @@ if __name__ == "__main__":
         import uvicorn
 
         uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
-
