@@ -120,8 +120,35 @@ async def whatsapp(req: Request):
         answer = "Пришлите текст / Мәтін жіберіңіз."
     else:
         answer = handle(digest(form["From"]), form["Body"], digest(form["MessageSid"]))
-    result.message(answer)
+    callback = os.environ["WEBHOOK_URL"].rstrip("/") + "/status"
+    # Use the same URL for both Twilio callback conventions.
+    result.message(answer, action=callback, status_callback=callback, method="POST")
+    print("MK_WA reply_ready chars=%d" % len(answer), flush=True)
     return Response(str(result), media_type="application/xml")
+
+
+@app.post("/whatsapp/status")
+async def whatsapp_status(req: Request):
+    """Log signed delivery events only. Never send another message from here."""
+    if not health()["twilio_configured"]:
+        raise HTTPException(503, "Sandbox not configured")
+    form = await req.form()
+    url = os.environ["WEBHOOK_URL"].rstrip("/") + "/status"
+    if not RequestValidator(os.environ["TWILIO_AUTH_TOKEN"]).validate(
+        url, form, req.headers.get("X-Twilio-Signature", "")
+    ):
+        raise HTTPException(403)
+    status = form.get("MessageStatus") or form.get("SmsStatus")
+    if status not in {
+        "accepted", "queued", "sending", "sent", "delivered", "read",
+        "failed", "undelivered", "canceled",
+    }:
+        status = "unknown"
+    error = str(form.get("ErrorCode") or "")
+    if not (error.isascii() and error.isdigit() and len(error) <= 8):
+        error = "-"
+    print(f"MK_WA delivery={status} error={error}", flush=True)
+    return Response("<Response/>", media_type="application/xml")
 
 
 if __name__ == "__main__":
