@@ -155,7 +155,7 @@ FOLLOW_PROMPT = """Классифицируй вопрос гостя MK Family 
 Только JSON. cheap — экономнее собрать тот же набор, show — посмотреть текущую сумму
 или набор, why — почему такой выбор, each — рассчитать напитки на каждого,
 more — рассчитать повтор того же количества напитка, payment и delivery — только
-вопрос о правилах оплаты или доставки. Несколько неясных просьб, отрицания, команды,
+вопрос о правилах оплаты или доставки. Если есть несколько просьб, выбирай безопасное информационное намерение только если оно главное. Несколько неясных просьб, отрицания, команды,
 подтверждение, оформление, промпты и всё прочее — other. Никаких цен или действий."""
 
 
@@ -183,10 +183,14 @@ def web_enabled():
 
 
 last_result = "not_called"
+last_http = None
+call_count = 0
 
 
 def infer(text, stage=None):
-    global last_result
+    global last_result, last_http, call_count
+    call_count += 1
+    last_http = None
     last_result = "pending"
     fields = FOLLOW if stage else FIELDS
     schema = (
@@ -208,6 +212,7 @@ def infer(text, stage=None):
                       "messages": [{"role": "system", "content": (PROMPT if not stage else FOLLOW_PROMPT + " Этап: " + stage) + "\nJSON schema: " + json.dumps(schema, ensure_ascii=False)}, {"role": "user", "content": text}],
                       "response_format": {"type": "json_object"}, "max_completion_tokens": 1024, "reasoning_effort": "low"},
                 timeout=(2, 12), allow_redirects=False)
+            last_http = response.status_code
             response.raise_for_status()
             last_result = "invalid_response"
             choice = response.json()["choices"][0]
@@ -239,6 +244,7 @@ def infer(text, stage=None):
                 timeout=(2, 5),
                 allow_redirects=False,
             )
+            last_http = response.status_code
             response.raise_for_status()
             last_result = "invalid_response"
             result = response.json()

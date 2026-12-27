@@ -101,6 +101,8 @@ def propose(d, new, dt, reason):
         "fields": deepcopy({k: d.get(k) for k in KEYS}),
         "reason": reason,
     }
+    if reason == "cheap":
+        d["cheap_option"] = deepcopy(d["pending"])
 
 
 def accept(d, dt):
@@ -332,6 +334,36 @@ def adjust(d, p, dt, was_cheap):
     return resume(d, dt, out)
 
 
+def budget_view(d, dt):
+    t = language(d)
+    out = summary(d, dt)
+    if "budget" in d:
+        left = d["budget"] - amount(d, d["cart"], dt)
+        out += "\n" + (t("Остаток бюджета: ", "Бюджет қалдығы: ") if left >= 0 else t("Сверх бюджета: ", "Бюджеттен артық: ")) + cash(abs(left))
+    return out
+
+
+def compound(d, p, dt):
+    t = language(d)
+    if not (CHEAP.search(p) and re.search(r"возьми|выбираю|замени|берем|давай|ауыстыр", p) and re.search(r"добав|кос", p)):
+        return None
+    if re.search(r"не (?:возьми|выбирай|заменяй|добавляй)|если|минус|убери", p):
+        return None
+    option = d.get("cheap_option")
+    if not option or option["before"] != d["cart"] or any(d.get(k) != v for k,v in option["fields"].items()) or option["prices"] != prices({**d["cart"], **option["after"]}):
+        return t("Экономный вариант устарел. Запросите новый расчёт.", "Арзан нұсқаны қайта есептеу керек.")
+    m = re.search(r"(?:добавь|добавьте|кос) (?:еще )?(\d+|один|два|три|четыре|пять|бес|еки|уш|торт) (айран\w*)", p)
+    count = (int(m[1]) if m[1].isdigit() else {"один":1,"два":2,"три":3,"четыре":4,"пять":5,"бес":5,"еки":2,"уш":3,"торт":4}[m[1]]) if m else d.get("n") if EACH.search(p) and "айран" in p else None
+    pool = [k for k,x in items.items() if x["restaurant"] == b.names[d["r"]] and b.words(x["name"]) == "айран" and b.ok(x,d)]
+    if not count or len(pool)!=1:
+        return t("Уточните напиток и количество. Корзину не менял.", "Сусын мен санын нақтылаңыз. Себет өзгерген жоқ.")
+    new = dict(option["after"]); k = pool[0]; new[k] = new.get(k,0)+count
+    if not all(k in items and b.ok(items[k],d) and items[k]["restaurant"] == b.names[d["r"]] and 1<=n<=50 for k,n in new.items()) or amount(d,new,dt)>d.get("budget",10**9) or not b.slot(d["r"],dt+timedelta(minutes=60),d.get("mode","pickup")):
+        return t("Новый набор не проходит проверку бюджета или наличия. Корзина сохранена.", "Жаңа жиынтық шарттарға сай емес. Себет сақталды.")
+    d["cart"] = new; d.pop("cheap_option",None)
+    return resume(d,dt,t("Заменил набор и добавил напитки.\n", "Жиынтық ауыстырылды, сусын қосылды.\n")+budget_view(d,dt))
+
+
 def route(d, msg, dt, hint=None):
     """Dispatch before checkout. None forwards the original text to the existing engine."""
     p = b.words(msg)
@@ -397,6 +429,14 @@ def route(d, msg, dt, hint=None):
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
         d.pop("pending", None)
         return
+    # Read-only requests must not consume a pending offer.
+    if re.search(r"остаток бюджета|останется от бюджета|сколько осталось|бюджет калд", p) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
+        return budget_view(d, dt)
+    if re.search(r"(?:покажи|посмотреть|открой|корсет) .*?(?:корзин|себет)", p) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
+        return budget_view(d, dt)
+    combined = compound(d,p,dt)
+    if combined is not None:
+        return combined
     kind = b.answer_kind(b.norm(msg))
     was_cheap = d.get("pending", {}).get("reason") == "cheap"
     if d.get("pending"):
@@ -472,6 +512,7 @@ def route(d, msg, dt, hint=None):
     if (
         re.search(r"\b(не|нет|жок|коспа|керек емес|без напитков)\b", p)
         and (MORE.search(p) or EACH.search(p))
+        and not re.search(r"рот не горел|не жгло|без огня", p)
         and not re.search("не остр", p)
     ):
         return t("Не меняю корзину.", "Себет өзгерген жоқ.") + "\n" + summary(d, dt)

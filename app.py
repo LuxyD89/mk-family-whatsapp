@@ -167,10 +167,12 @@ def ai_health():
     return {
         "enabled": bool(intent_ai.limit()),
         "last_result": intent_ai.last_result,
+        "last_http": intent_ai.last_http,
+        "call_count": intent_ai.call_count,
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "4.5",
+        "version": "4.6",
     }
 
 
@@ -464,7 +466,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.5"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.6"}
     )
 
 
