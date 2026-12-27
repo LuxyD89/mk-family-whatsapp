@@ -115,11 +115,14 @@ PRIVATE = re.compile(
 )
 
 
+def provider():
+    return "groq" if os.getenv("GROQ_API_KEY", "").strip() else "openai"
+
 def limit():
     value = os.getenv("AI_DAILY_LIMIT", "").strip()
     return (
         int(value)
-        if re.fullmatch("[0-9]{1,5}", value) and os.getenv("OPENAI_API_KEY", "").strip()
+        if re.fullmatch("[0-9]{1,5}", value) and (os.getenv("GROQ_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip())
         else 0
     )
 
@@ -197,44 +200,59 @@ def infer(text, stage=None):
         }
     )
     try:
-        response = requests.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"].strip()},
-            json={
-                "model": os.getenv("OPENAI_MODEL") or "gpt-6-luna",
-                "store": False,
-                "reasoning": {"effort": "none"},
-                "instructions": (
-                    PROMPT if not stage else FOLLOW_PROMPT + " Этап: " + stage
-                ),
-                "input": text,
-                "max_output_tokens": 180,
-                "text": {
-                    "format": {
-                        "type": "json_schema",
-                        "name": "food_intent",
-                        "strict": True,
-                        "schema": schema,
-                    }
+        if provider() == "groq":
+            response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"].strip()},
+                json={"model": os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b",
+                      "messages": [{"role": "system", "content": (PROMPT if not stage else FOLLOW_PROMPT + " Этап: " + stage) + "\nJSON schema: " + json.dumps(schema, ensure_ascii=False)}, {"role": "user", "content": text}],
+                      "response_format": {"type": "json_object"}, "max_completion_tokens": 1024, "reasoning_effort": "low"},
+                timeout=(2, 12), allow_redirects=False)
+            response.raise_for_status()
+            last_result = "invalid_response"
+            choice = response.json()["choices"][0]
+            if choice["finish_reason"] != "stop":
+                return None
+            plan = json.loads(choice["message"]["content"])
+        else:
+            response = requests.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"].strip()},
+                json={
+                    "model": os.getenv("OPENAI_MODEL") or "gpt-6-luna",
+                    "store": False,
+                    "reasoning": {"effort": "none"},
+                    "instructions": (
+                        PROMPT if not stage else FOLLOW_PROMPT + " Этап: " + stage
+                    ),
+                    "input": text,
+                    "max_output_tokens": 180,
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "food_intent",
+                            "strict": True,
+                            "schema": schema,
+                        }
+                    },
                 },
-            },
-            timeout=(2, 5),
-            allow_redirects=False,
-        )
-        response.raise_for_status()
-        last_result = "invalid_response"
-        result = response.json()
-        if result["status"] != "completed":
-            return None
-        output = [
-            part
-            for item in result["output"]
-            if item["type"] == "message"
-            for part in item["content"]
-        ]
-        if len(output) != 1 or output[0]["type"] != "output_text":
-            return None
-        plan = json.loads(output[0]["text"])
+                timeout=(2, 5),
+                allow_redirects=False,
+            )
+            response.raise_for_status()
+            last_result = "invalid_response"
+            result = response.json()
+            if result["status"] != "completed":
+                return None
+            output = [
+                part
+                for item in result["output"]
+                if item["type"] == "message"
+                for part in item["content"]
+            ]
+            if len(output) != 1 or output[0]["type"] != "output_text":
+                return None
+            plan = json.loads(output[0]["text"])
         if (
             not isinstance(plan, dict)
             or plan.keys() != fields.keys()
@@ -250,6 +268,7 @@ def infer(text, stage=None):
         TypeError,
         KeyError,
         AttributeError,
+        IndexError,
     ) as exc:
         last_result = "error"
         print(
