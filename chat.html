@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="ru"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MK Family · Тестовый чат</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#d9e8e1;font:16px/1.45 system-ui;color:#152e28}main{max-width:790px;height:100dvh;background:#f4f0e8;margin:auto;display:flex;flex-direction:column;box-shadow:0 0 45px #18443c19}header,form,nav{display:flex;align-items:center;gap:10px;padding:13px 18px;background:white}header{background:#104c42;color:white}b{font-size:18px}small{display:block;font-size:12px;opacity:.82}i{font:bold 19px system-ui;color:#124739;background:#f4cb75;border-radius:50%;padding:10px;font-style:normal}button,input{font:inherit;border:none;border-radius:22px;padding:11px 15px}button{cursor:pointer;color:white;background:#137661;font-weight:600;font-size:14px}button:hover{background:#196050;color:white}header button{margin-left:auto;border:1px solid #fff5;background:none}section{padding:14px;overflow:auto;flex:1;background-image:radial-gradient(#c8bfa961 1px,transparent 1px);background-size:17px 17px}p{max-width:88%;width:fit-content;margin:9px 0;background:white;box-shadow:0 1px 2px #0002;border-radius:3px 16px 16px 16px;padding:11px 15px;white-space:pre-line;overflow-wrap:anywhere}.me{margin-left:auto;background:#d1f5c7;border-radius:16px 3px 16px 16px}nav{overflow:auto;padding:12px 12px 0;flex-shrink:0}nav button{white-space:nowrap;background:#edf6f1;color:#186553;padding:8px 13px}input{min-width:0;flex:1;background:#f2f4f2}form{padding:12px}aside{text-align:center;font-size:12px;padding:7px;background:#fff5d7}
+</style><main><header><i>MK</i><div><b>MK Family</b><small>Актобе · Чат для проверки бота</small></div><button onclick="send('Заново')">Заново</button></header>
+<aside>Демо · Только вымышленные данные · Без оплаты</aside>
+<section aria-live="polite"><p>Сәлем! Что хочется попробовать? Напишите кухню, количество гостей и бюджет.
+Қандай ас қалайсыз? Неше адамға?</p></section>
+<nav></nav><form><input required maxlength="600" autocomplete="off" placeholder="Сообщение / Хабарлама" aria-label="Сообщение"><button>Отправить</button></form></main>
+<script>
+let box=document.querySelector('section'),input=document.querySelector('input'),busy=false;
+function line(s,me=false){let p=document.createElement('p');p.className=me?'me':'';p.textContent=s;box.append(p);box.scrollTop=box.scrollHeight}
+async function send(s){if(busy||!s.trim())return;busy=true;input.value='';line(s,true);try{let r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:s})});if(!r.ok)throw Error();line((await r.json()).answer)}catch{line('Нет связи. Повторите сообщение.')}finally{busy=false;input.focus()}}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();send(input.value)};
+for(let s of ['Азиатское на двоих до 7 000 ₸','Маган еки адамга бирдене','Нас 12, обед до 40 000 ₸','Да','Нет','Самовывоз','Доставка','Город','Тестовая 7','Kaspi','Подтверждаю']){let b=document.createElement('button');b.textContent=s;b.onclick=()=>send(s);document.querySelector('nav').append(b)}
+</script></html>
