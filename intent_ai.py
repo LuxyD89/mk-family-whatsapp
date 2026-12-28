@@ -1,5 +1,6 @@
 """Optional structured interpretation for Vonage and the web demo."""
 
+import swap
 import json
 import os
 import re
@@ -272,6 +273,8 @@ def follow_eligible(text):
         r"\b(?:карта|наличные|каспи|kaspi|карточка|iban|iin|иин)\b", s
     ) and not re.search(r"как|какие|можно ли|калай", s):
         return False
+    if swap.requested(bot.words(text)):
+        return True
     if op.comparing(bot.words(text)) and not re.search(
         r"добав|удал|убер|не надо|каспи|оплат|достав|жеткиз|толем", s
     ):
@@ -344,6 +347,12 @@ cooldown_until = 0.0
 
 def infer(text, stage=None, context=None):
     global last_result, last_http, call_count, cooldown_until, last_plan
+    replacing = (
+        stage == "replacement"
+        and context
+        and "menu" in context
+        and provider() == "groq"
+    )
     planning = bool(stage and context and "drinks" in context and provider() == "groq")
     last_plan = (
         "requested"
@@ -368,6 +377,10 @@ def infer(text, stage=None, context=None):
     if planning:
         instruction = PLAN_PROMPT
         schema = PLAN_SCHEMA
+    if replacing:
+        last_plan = "replacement"
+        instruction = swap.PROMPT
+        schema = swap.SCHEMA
     if stage and context is not None:
         instruction += "\nКонтекст сервера: " + json.dumps(
             context, ensure_ascii=False, separators=(",", ":")
@@ -451,6 +464,17 @@ def infer(text, stage=None, context=None):
             if len(output) != 1 or output[0]["type"] != "output_text":
                 return None
             plan = json.loads(output[0]["text"])
+        if replacing:
+            if plan == {"skip": True}:
+                last_result = "other"
+                last_plan = "abstained"
+                return None
+            if not swap.validated(plan, context):
+                last_plan = "invalid_replacement"
+                return None
+            last_result = "parsed"
+            last_plan = "validated_replacement"
+            return {"swap": plan}
         if planning:
             if plan == {"actions": []}:
                 last_result = "other"
@@ -483,7 +507,7 @@ def infer(text, stage=None, context=None):
         IndexError,
     ) as exc:
         last_result = "error"
-        if planning:
+        if planning or replacing:
             last_plan = "provider_error"
         if provider() == "groq" and last_http in (401, 403, 429):
             cooldown_until = time.monotonic() + (60 if last_http == 429 else 120)

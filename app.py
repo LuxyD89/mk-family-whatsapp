@@ -1,3 +1,4 @@
+import swap
 import hashlib, hmac, os, secrets, json, sqlite3, time
 from contextlib import closing
 from pathlib import Path
@@ -182,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "4.9",
+        "version": "5.0",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -257,6 +258,15 @@ def prepare_hint(sid, mid, text):
                 stage = "comparison"
             context = intent_ai.safe_context(state) if stage else None
             if (
+                stage
+                and state.get("cart")
+                and swap.requested(words(text))
+                and intent_ai.provider() == "groq"
+            ):
+                stage = "replacement"
+                with service.catalog(c):
+                    context["menu"] = swap.catalog(state)
+            elif (
                 stage
                 and not compare
                 and state.get("cheap_option")
@@ -374,6 +384,16 @@ def with_history(c, sid, d, msg, dt, action=None):
     reviewed = d.get("review_cart")
     reasons = d.get("reason", [])
     result = dialogue.route(d, msg, dt, action)
+    if (
+        result is None
+        and not d.get("cart")
+        and swap.requested(p)
+        and not dialogue.RISK.search(p)
+    ):
+        return dialogue.language(d)(
+            "Корзина пуста. Сначала выберите блюда.",
+            "Себет бос. Алдымен тағам таңдаңыз.",
+        )
     if result is None:
         if (
             not d.get("cart")
@@ -460,6 +480,8 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "offer",
                     "approved",
                     "pending",
+                    "swap_count",
+                    "cheap_option",
                 ):
                     d.pop(k, None)
                 d.update(step="edit", offered=True)
@@ -471,7 +493,18 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
             action = None
             if hint and hint[0] == row and hint[1]:
                 if d.get("cart"):
-                    if "actions" in hint[1]:
+                    if "swap" in hint[1]:
+                        local = swap.parse(d, msg)
+                        if (
+                            isinstance(local, swap.Swap)
+                            and swap.Swap(**hint[1]["swap"], preview=local.preview)
+                            == local
+                        ):
+                            action = hint[1]
+                            intent_ai.last_plan = "matched_replacement"
+                        else:
+                            intent_ai.last_plan = "evidence_mismatch"
+                    elif "actions" in hint[1]:
                         local = order_plan.parse(d, msg)
                         if (
                             isinstance(local, order_plan.Plan)
@@ -488,7 +521,11 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                         action = "compare"
                     if "language" in hint[1]:
                         msg = intent_ai.enrich(msg, d, hint[1])
-            if hint and hint[0] != row and hint[1] and "actions" in hint[1]:
+            if (
+                hint
+                and hint[0] != row
+                and (swap.requested(words(msg)) or (hint[1] and "actions" in hint[1]))
+            ):
                 intent_ai.last_plan = "stale_context"
                 answer = dialogue.language(d)(
                     "Корзина уже изменилась. Проверьте её и повторите запрос.",
@@ -558,7 +595,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.9"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.0"}
     )
 
 

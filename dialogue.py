@@ -1,5 +1,6 @@
 """Cross-step requests. Model hints may select a read-only view, never authorize a change."""
 
+import swap
 import re
 from copy import deepcopy
 from datetime import timedelta
@@ -694,6 +695,7 @@ def route(d, msg, dt, hint=None):
         if p in ("заново", "басынан", "отмена", "отменить", "стоп"):
             return
         d.pop("pending", None)
+        d.pop("swap_count", None)
         if d.get("blocked"):
             reply = t(
                 "Оформление приостановлено. Нужна проверка оператора. Для нового заказа — «заново».",
@@ -743,6 +745,61 @@ def route(d, msg, dt, hint=None):
         if SHOW.search(p):
             reply += "\n" + summary(d, dt)
         return reply
+    waiting = d.pop("swap_count", None)
+    if waiting:
+        if p in ("нет", "не надо", "отбой", "жок", "отмена", "передумал"):
+            return t(
+                "Замену отменил. Корзина сохранена.",
+                "Ауыстыру тоқтатылды. Себет сақталды.",
+            )
+        count = re.fullmatch(
+            r"(?:(?:замени|давай|только) )?("
+            + cp.N
+            + r"|все|барлыгын)(?: порци\w*| шт| дана| штуки)?",
+            p,
+        )
+        if count:
+            source, target = waiting["source"], waiting["target"]
+            if (
+                d["cart"] != waiting["cart"]
+                or waiting["prices"] != prices([source, target])
+                or target not in swap.catalog(d)
+            ):
+                return t(
+                    "Условия изменились. Повторите замену. Корзину не менял.",
+                    "Шарттар өзгерді. Ауыстыруды қайталаңыз. Себет өзгерген жоқ.",
+                )
+            n = (
+                d["cart"][source]
+                if count[1] in ("все", "барлыгын")
+                else cp.num(count[1])
+            )
+            if not 1 <= n <= d["cart"][source]:
+                d["swap_count"] = waiting
+                return t(
+                    f"Укажите от 1 до {d['cart'][source]} порций.",
+                    f"1 мен {d['cart'][source]} аралығындағы санды жазыңыз.",
+                )
+            return replace_item(
+                d,
+                msg,
+                dt,
+                None,
+                swap.Swap(source, target, n, waiting["preview"] or "?" in msg),
+            )
+        if b.answer_kind(p) in ("yes", "confirm", "fits"):
+            d["swap_count"] = waiting
+            return t(
+                "Сколько порций заменить? Напишите число.",
+                "Неше порцияны ауыстырайын? Санын жазыңыз.",
+            )
+    if swap.requested(p):
+        if GUARD.search(p):
+            return t(
+                "Корзину не менял. Цены берутся из меню.",
+                "Себет өзгерген жоқ. Бағалар мәзірден алынады.",
+            )
+        return replace_item(d, msg, dt, hint)
     if GUARD.search(p):
         return
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
@@ -1023,3 +1080,92 @@ def route(d, msg, dt, hint=None):
             "Минимум 60 минут. Бесплатно от 7 000 ₸ по городу и от 15 000 ₸ за городом.",
             "Кемінде 60 минут. Қала ішінде 7 000 ₸, қала сыртында 15 000 ₸ сомасынан бастап тегін.",
         )
+
+
+def replace_item(d, msg, dt, hint, confirmed=None):
+    t = language(d)
+    unchanged = t("Корзину не менял.", "Себет өзгерген жоқ.")
+    plan = confirmed or swap.parse(d, msg)
+    if not isinstance(plan, swap.Swap):
+        answer = swap.messages(plan or "unclear", t) + " " + unchanged
+        if plan == "source":
+            return answer + "\n" + summary(d, dt)
+        if plan == "target":
+            options = [
+                x
+                for x in b.candidates(d["r"], d)
+                if x["id"] not in d["cart"] and x["kind"] == "main"
+            ]
+            if options:
+                answer += (
+                    "\n"
+                    + t("В меню есть ", "Мәзірде бар ")
+                    + detail({options[0]["id"]: 1})
+                )
+        return answer
+    if plan.quantity is None:
+        d["swap_count"] = dict(
+            source=plan.source,
+            target=plan.target,
+            cart=dict(d["cart"]),
+            prices=prices([plan.source, plan.target]),
+            preview=plan.preview,
+        )
+        n = d["cart"][plan.source]
+        return t(
+            f"Сколько порций заменить из {n}? Напишите число или «все».",
+            f"{n} порцияның нешеуін ауыстырайын? Санын немесе «барлығын» жазыңыз.",
+        )
+    if isinstance(hint, dict) and "swap" in hint:
+        candidate = swap.Swap(**hint["swap"], preview=plan.preview)
+        if candidate == plan:
+            plan = candidate
+    trial = deepcopy(d)
+    cart = trial["cart"]
+    cart[plan.source] -= plan.quantity
+    if not cart[plan.source]:
+        del cart[plan.source]
+    cart[plan.target] = cart.get(plan.target, 0) + plan.quantity
+    pool = swap.catalog(d)
+    if len(cart) > 15 or not all(k in pool and 1 <= v <= 50 for k, v in cart.items()):
+        return (
+            t("Проверьте наличие и количество.", "Саны мен қолжетімділігін тексеріңіз.")
+            + " "
+            + unchanged
+        )
+    if not b.slot(
+        d["r"], dt + timedelta(minutes=60), d.get("mode", "pickup")
+    ) and not d.get("time"):
+        return (
+            t(
+                "Сейчас кухня не успеет приготовить заказ. Попробуйте выбрать другое время.",
+                "Асүй қазір тапсырысты дайындап үлгермейді. Басқа уақытты таңдаңыз.",
+            )
+            + " "
+            + unchanged
+        )
+    receipt = budget_view(trial, dt)
+    if amount(trial, cart, dt) > trial.get("budget", 10**9):
+        return (
+            t("После замены получится:\n", "Ауыстырғаннан кейін:\n")
+            + receipt
+            + "\n"
+            + unchanged
+        )
+    if plan.preview:
+        return (
+            t("Предварительный расчёт\n", "Алдын ала есеп\n")
+            + receipt
+            + "\n"
+            + unchanged
+        )
+    for key in ("cheap_option", "offer_price", "exact", "want_compare"):
+        trial.pop(key, None)
+    prefix = t(
+        f"Заменил {plan.quantity} шт. Остальные позиции сохранил.",
+        f"{plan.quantity} дана ауыстырылды. Қалғаны өзгерген жоқ.",
+    )
+    text = resume(trial, dt, prefix + "\n" + receipt)
+    d.clear()
+    d.update(trial)
+    return text
