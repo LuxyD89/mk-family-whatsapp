@@ -482,6 +482,15 @@ def restaurant_reason(d, t, include_prompt=True):
             f"Выбрал {names[i]} — это {why[i]}.",
             f"{names[i]} мейрамханасын таңдадым — {whykk[i]}.",
         )
+    if matches and not chicken:
+        reason = t(
+            f"Выбрал {names[i]} ({why[i]}) — ", f"{names[i]} ({whykk[i]}) — "
+        ) + t(
+            f"набор на {count} чел., разных блюд — {len(mains)}.",
+            f"{count} адамға {len(mains)} түрлі тағам бар.",
+        )
+        if mild:
+            reason += t(" Все блюда по меню неострые.", " Мәзір бойынша бәрі ащы емес.")
     budget = d.get("budget")
     cost = cash(amount)
     if budget and amount <= budget:
@@ -1340,7 +1349,7 @@ def reply(d, text, dt=None):
             "Құрамы толық емес. Сұрақ демо-операторға берілді.",
         )
     mild = has(
-        "без остр|не ?остр|ащы (?:емес|болмасын|керек емес)|ащысыз|ащы емес|острое емес|ащысыз|не люблю остр"
+        "без остр|не ?остр|ащы (?:емес|болмасын|керек емес)|ащысыз|ащы емес|острое емес|ащысыз|не люблю остр|не (?:едят|ест|ем|едим|любят|любит) остр|острое не (?:едят|ест|ем)|нельзя острое|ащы(?:ны)? (?:жеме|жеуге болмай|калама)"
     )
     spicy = has("остр|ащы") and not mild
     avoid = []
@@ -1688,7 +1697,18 @@ def reply(d, text, dt=None):
             + "\n"
         )
         if has(r"почему|объясни|неге|тусиндир|неликтен"):
-            prefix += restaurant_reason(d, t, False) + "\n"
+            if d.get("mild") and not all(items[k]["tag"] == "chicken" for k in cart):
+                prefix += (
+                    t(
+                        f"Здесь можно взять разные блюда на всю компанию. Остаток бюджета — {cash(d['budget']-total(cart))}.",
+                        f"Мұнда әртүрлі тағам таңдауға болады. Бюджеттен {cash(d['budget']-total(cart))} қалады.",
+                    )
+                    + "\n"
+                    if d.get("budget", 0) >= total(cart) and len(cart) > 1
+                    else restaurant_reason(d, t, False) + "\n"
+                )
+            else:
+                prefix += restaurant_reason(d, t, False) + "\n"
         if d.get("mild"):
             prefix += t(
                 "По меню неострое.\n",
@@ -1733,7 +1753,11 @@ AREAS = {
 
 def place(p):
     return next(
-        (name for token, name in AREAS.items() if re.search(r"\b" + token + r"\b", p)),
+        (
+            name
+            for token, name in AREAS.items()
+            if re.search(r"\b" + token + r"(?:ге|га|ке|ка|не)?\b", p)
+        ),
         None,
     )
 

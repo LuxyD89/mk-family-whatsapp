@@ -701,7 +701,13 @@ def route(d, msg, dt, hint=None):
                 "Оформление приостановлено. Нужна проверка оператора. Для нового заказа — «заново».",
                 "Тапсырыс тоқтатылды. Оператор тексеруі қажет. Жаңа тапсырыс үшін «басынан».",
             )
-            if SHOW.search(p):
+            if (
+                re.search("тегин|доставк|жеткиз", p)
+                and d.get("zone")
+                and d.get("mode") == "delivery"
+            ):
+                reply += "\n" + b.delivery_bill(d, dt, t)
+            elif SHOW.search(p):
                 reply += "\n" + summary(d, dt)
             return reply
         reset_checkout(d)
@@ -738,7 +744,10 @@ def route(d, msg, dt, hint=None):
                 "allergy" if re.search("аллер|алерг|анафил|неперенос", p) else "check"
             ),
         )
-        reply = t(
+        import group_order
+
+        note = group_order.spice(d, t) if re.search("остр|ащы", p) else ""
+        reply = note + t(
             "Не могу подтвердить состав. Оформление остановлено. Вопрос в очереди демо-оператора. После проверки напишите «продолжить».",
             "Толық құрам белгісіз. Тапсырыс тоқтатылды. Сұрақ операторға жіберілді. Тексеруден кейін «жалғастыру» деп жазыңыз.",
         )

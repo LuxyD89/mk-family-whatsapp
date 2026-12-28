@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.2",
+        "version": "5.3",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -204,6 +204,9 @@ def ai_health():
     }
 
 
+import group_order as groups
+
+
 def prepare_hint(sid, mid, text):
     cap = intent_ai.limit()
 
@@ -216,6 +219,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if groups.local(words(text)):
+        return skip("local_preferences")
     if bot.asks_cost(words(text)):
         return skip("local_quote")
     compare = order_plan.comparing(words(text))
@@ -337,6 +342,26 @@ def with_history(c, sid, d, msg, dt, action=None):
             )
             + dialogue.summary(d, dt),
         )
+    t = dialogue.language(d)
+    if not d.get("blocked") and not dialogue.RISK.search(p):
+        if re.search(groups.FAKE, p):
+            if not d.get("cart") and not re.search(groups.MEAT, p):
+                preview = groups.alternatives(p, dt, t)
+                if preview:
+                    return preview
+            return t(
+                "Цены и блюда беру только из меню. Корзину не менял.",
+                "Бағалар мен тағамдарды мәзірден ғана аламын. Себет өзгерген жоқ.",
+            )
+        follow = groups.followup(d, p, dt, t)
+        if follow:
+            return follow
+        if (
+            re.search(groups.MEAT, p)
+            and not dialogue.GUARD.search(p)
+            and not d.get("review_cart")
+        ):
+            return groups.review(d, p, dt, t)
     undo = re.fullmatch(
         r"(?:(?:я )?не просил менять корзину )?(?:верни(?:те)?|восстанови|вернуть) (?:мне )?(?:предыдущую корзину|прошлую корзину|предыдущий заказ|как было)|отмени последнее изменение|откат|алдынгы себетти кайтар|бурынгы себетти кайтар",
         p,
@@ -604,7 +629,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.2"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.3"}
     )
 
 
@@ -665,6 +690,24 @@ def web(b: Input, req: Request, res: Response):
     )
     result = handle("web:" + sid, b.message, locale=locale, hint=hint)
     return {"answer": result, **locale}
+
+
+@app.get("/chat/saved")
+def saved_cart(req: Request):
+    sid = req.cookies.get("mkbot", "")
+    saved = False
+    if len(sid) == 48 and sid.isalnum():
+        with closing(connect()) as c, c:
+            scope(c)
+            row = sql(
+                c, "SELECT data,stamp FROM chats WHERE sid=?", ("web:" + sid,)
+            ).fetchone()
+            saved = bool(
+                row
+                and time.time() - row[1] <= 7 * 86400
+                and json.loads(row[0]).get("cart")
+            )
+    return JSONResponse({"saved": saved}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/whatsapp")
