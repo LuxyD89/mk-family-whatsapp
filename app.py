@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.3",
+        "version": "5.3.1",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -416,7 +416,9 @@ def with_history(c, sid, d, msg, dt, action=None):
     )
     reviewed = d.get("review_cart")
     reasons = d.get("reason", [])
-    result = dialogue.route(d, msg, dt, action)
+    result = dialogue.fresh_recommendation(d, msg, dt)
+    if result is None:
+        result = dialogue.route(d, msg, dt, action)
     if (
         result is None
         and not d.get("cart")
@@ -629,7 +631,8 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.3"}
+        base / "chat.html",
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.1"},
     )
 
 

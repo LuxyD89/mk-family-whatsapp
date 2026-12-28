@@ -1205,3 +1205,102 @@ def replace_item(d, msg, dt, hint, confirmed=None):
     d.clear()
     d.update(trial)
     return text
+
+
+def fresh_recommendation(d, msg, dt):
+    """A fully specified new meal takes priority over a 'why' follow-up."""
+    p = b.words(msg)
+    draft = d.pop("party_size_pending", None)
+    if draft and not d.get("blocked") and re.fullmatch(cp.N, p):
+        n = cp.num(p)
+        if not 1 <= n <= 50:
+            d["party_size_pending"] = draft
+            return language(d)(
+                "Сколько гостей, от 1 до 50?", "Неше адам, 1-ден 50-ге дейін?"
+            )
+        cuisine = b.names[draft["route"]]
+        msg = (
+            f"Нас {n}, бюджет {draft['budget']} тенге. {cuisine}. Какие варианты посоветуешь?"
+            + (" Хочется сытно." if draft["hearty"] else "")
+            + (" Без острого." if draft["mild"] else "")
+        )
+        p = b.words(msg)
+    if not re.search(
+        r"посовет|предлож|подбер|подби|усын|тандап|хотим|хочется|жегимиз|нуска|какие варианты",
+        p,
+    ):
+        return None
+    if (
+        d.get("blocked")
+        or d.get("review_cart")
+        or d.get("group_pending")
+        or RISK.search(p)
+        or GUARD.search(p)
+        or swap.requested(p)
+        or re.search(
+            r"корзин|себет|уже|старый|прежн|добав|убер|оставь|если|егер|пересчитай|поменяй|не меняй|подтверж|отмен|оформ|қос|косшы",
+            p,
+        )
+    ):
+        return None
+    n = b.number(p)
+    budget = b.budget(p)
+    if not n or not budget or not any(re.search(r, p) for r in b.routes):
+        return None
+    if not re.search(
+        r"человек|гостей|людей|адам|киси|восьмером|впятером|вшестером|вчетвером|всемером|вдевятером|вдесятером|\bнас\b|\bбиз\b",
+        p,
+    ):
+        return None
+    if not re.search(r"денег|бюджет|лимит|тыс|тенге|тг|мын|\d[кk]\b|₸", b.norm(msg)):
+        return None
+    if re.search(
+        r"\b(?:нас|человек|гостей|на|биз)\s+\d{1,2}\s*(?:[-–—]|или)\s*\d{1,2}\b|\b\d{1,2}\s*[-–—]\s*\d{1,2}\s*(?:чел|гост|адам)",
+        b.norm(msg),
+    ):
+        d["party_size_pending"] = dict(
+            route=next(i for i, r in enumerate(b.routes) if re.search(r, p)),
+            budget=budget,
+            hearty=bool(re.search("сытн|наелись|тойып", p)),
+            mild=bool(re.search("без остр|неостр|ащы емес", p)),
+        )
+        return language(d)(
+            "На сколько человек собрать набор?", "Неше адамға тағам таңдайын?"
+        )
+    trial = {k: deepcopy(d[k]) for k in ("last", "kk", "mild", "avoid") if k in d}
+    result = b.reply(trial, msg, dt)
+    if not trial.get("cart") or trial.get("blocked") or trial.get("ticket"):
+        if trial.get("ticket"):
+            return None
+        return result
+    if (
+        trial.get("step") in ("offer", "mode")
+        and not trial.get("mode")
+        and (
+            op.comparing(p)
+            or re.search("какие варианты|какие есть варианты|кандай нуска", p)
+        )
+        and b.total(trial["cart"]) <= budget
+    ):
+        result = comparison(trial, dt, initial=True)
+        i = trial["r"]
+        result = (
+            language(trial)(
+                f"Выбрал {b.names[i]} — {b.why[i]}, по блюду на каждого в пределах {cash(budget)}.",
+                f"{b.names[i]} — {b.whykk[i]}. Әр адамға бір тағамнан, бюджет — {cash(budget)}.",
+            )
+            + "\n"
+            + result
+        )
+    if d.get("cart") and d["cart"] != trial["cart"]:
+        result = (
+            language(trial)(
+                "Собрал новый набор. Вернуть старый — «Верни как было».",
+                "Жаңа жиынтық таңдадым. Бұрынғысын қайтару үшін «Алдыңғы себетті қайтар» деп жазыңыз.",
+            )
+            + "\n"
+            + result
+        )
+    d.clear()
+    d.update(trial)
+    return result

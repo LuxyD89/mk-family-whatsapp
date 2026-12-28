@@ -171,6 +171,24 @@ def budget(s):
 def number(s):
     import context_plan as cp
 
+    explicit = re.search(
+        rf"\b(?:нас|биз|бизге|компания из|гостей|людей)\s+(?:будет |около |примерно |где[ -]то )?({cp.N})\b(?!\s*(?:тыс|мын|тенге|тг|₸|[кk]\b))",
+        s,
+    )
+    if explicit:
+        return cp.num(explicit[1])
+    collective = re.search(
+        r"\b(вчетвером|впятером|вшестером|всемером|восьмером|вдевятером|вдесятером)\b",
+        s,
+    )
+    if collective:
+        return cp.num(collective[1])
+    reverse = re.search(
+        rf"\b(?:человек|гостей|людей)\s+(?:около |примерно |где[ -]то )?({cp.N})\b(?!\s*(?:тыс|тенге|тг|₸|[кk]\b|из |не |едят|ест |будут))",
+        s,
+    )
+    if reverse and not re.search(rf"\b(?:нас|биз|на)\s+{cp.N}\b|\b{cp.N}\s+человек", s):
+        return cp.num(reverse[1])
     group = re.search(rf"\b({cp.N})\s+{cp.PERSON}", s)
     if group:
         return cp.num(group[1])
@@ -259,7 +277,12 @@ def candidates(i, d):
                 title,
             ):
                 continue
-        if d.get("hearty") and (not x["proteins"] or "суп" in cat or "салат" in cat):
+        if d.get("hearty") and (
+            ("онигири" in title and not q)
+            or not x["proteins"]
+            or "суп" in cat
+            or "салат" in cat
+        ):
             continue
         if re.search(r"на (?:\d|двоих)|ассорти|сет |хан-плов", title):
             continue
