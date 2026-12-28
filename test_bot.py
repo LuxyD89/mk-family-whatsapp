@@ -57,7 +57,9 @@ def test_delivery():
     assert (
         "5 980" in a[0]
         and "неострое" in a[1]
-        and "19:50" in a[2]
+        and "19:50" not in a[2]
+        and "20:00" in a[2]
+        and d["event"]["eta"] in a[2]
         and "1 020" in a[4]
         and "6 580" in a[6]
         and d["event"]["kind"] == "order"
@@ -174,7 +176,13 @@ def test_time():
         "наличные",
         "подтверждаю",
     )
-    assert "19:50" in a[2] and "11 610" in a[4] and "пригород" in d["event"]["summary"]
+    assert (
+        "19:50" not in a[2]
+        and "20:00" in a[2]
+        and d["event"]["eta"] in a[2]
+        and "11 610" in a[4]
+        and "пригород" in d["event"]["summary"]
+    )
 
 
 def test_budget_consent():
@@ -194,7 +202,7 @@ def test_time_changes():
     d, a = play("плов", "нет", "самовывоз", "да", "наличные")
     assert "ready" in d
     assert (
-        "Не успеем" in reply(d, "подтверждаю", T.replace(hour=19,minute=1))
+        "Не успеем" in reply(d, "подтверждаю", T.replace(hour=19, minute=1))
         and "event" not in d
     )
 

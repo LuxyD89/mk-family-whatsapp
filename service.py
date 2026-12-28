@@ -302,10 +302,16 @@ def question(c, sid, d, msg, dt):
     q = p[: code_match.start()].strip() if code else p
     pay = q in ("оплатить", "оплатить заказ", "демо оплата", "толеу", "оплатить демо")
     cancel = q in ("отмени заказ", "отменить заказ", "бас тарту") and bool(code)
+    # A stated payment method in delivery instructions is not a payment FAQ.
+    faq_text = q
+    if d.get("cart") and re.search(r"достав|привез|самовывоз", p) and "?" not in msg:
+        faq_text = re.sub(
+            r"\bоплата (?:через )?(?:каспи|kaspi|наличными|картой)\b", "", q
+        )
     how = bool(
         re.search(
             r"как (?:мне )?(?:за него |его |за заказ )?(?:о?плат|оплач|аплат|заплат|рассчит|перевест)|куда (?:плат|оплат|перев)|оплата|способ\w* оплаты|ссылк\w* на оплат|счет на оплат|калай толе|толем калай|я оплатил|я заплатил|чем (?:можно )?оплат|можно (?:ли )?(?:картой|наличными|каспи|kaspi)",
-            q,
+            faq_text,
         )
     )
     status = bool(

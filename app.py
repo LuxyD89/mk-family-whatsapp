@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.1",
+        "version": "5.2",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -216,6 +216,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if bot.asks_cost(words(text)):
+        return skip("local_quote")
     compare = order_plan.comparing(words(text))
     if re.fullmatch(
         r"(?:первый|второй|биринши|екинши|1|2|да|нет|ага|ок|ия|жок|подходит|доставка|самовывоз|наличные|карта|каспи|kaspi)",
@@ -483,6 +485,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "pay",
                     "mode",
                     "zone",
+                    "area_name",
                     "offer",
                     "approved",
                     "pending",
@@ -601,7 +604,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.1"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.2"}
     )
 
 

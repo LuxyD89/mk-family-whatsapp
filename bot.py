@@ -1530,8 +1530,16 @@ def reply(d, text, dt=None):
         and not has("ближайш|скорее|сейчас|тезирек|оформ|жакын уакыт")
     ):
         return prompt(d, t)
-    if zone:
+    if mode == "pickup":
+        d.pop("area_name", None)
+        d.pop("address", None)
+    if zone and mode != "pickup":
         d["zone"] = zone
+        area = place(words(s))
+        if area:
+            d["area_name"] = area
+        elif zone == "city" or has("пригород|за город|кала сырт"):
+            d.pop("area_name", None)
     if payment:
         d["pay"] = payment
     if addr:
@@ -1714,6 +1722,143 @@ def reply(d, text, dt=None):
     return checkout(d, s, dt, t, prefix, confirm, yes, no)
 
 
+# Calculate every quote from the current menu, including after a price change.
+AREAS = {
+    "нур сити": "Нур-Сити",
+    "нурсити": "Нур-Сити",
+    "келешек": "Келешек",
+    "заречный": "Заречный",
+}
+
+
+def place(p):
+    return next(
+        (name for token, name in AREAS.items() if re.search(r"\b" + token + r"\b", p)),
+        None,
+    )
+
+
+def delivery_bill(d, dt, t):
+    subtotal = total(d["cart"])
+    area = d.get("zone")
+    if area not in ("city", "suburb"):
+        return (
+            t("Блюда — ", "Тағамдар — ")
+            + cash(subtotal)
+            + "\n"
+            + t(
+                "Куда доставить — по городу или за город?",
+                "Қала ішіне ме, әлде қала сыртына ма?",
+            )
+        )
+    q = quote(subtotal, area, minute(dt))
+    threshold = delivery["free_from_" + area + "_kzt"]
+    area_name = (
+        t("По городу", "Қала ішінде")
+        if area == "city"
+        else t("За город", "Қала сыртына")
+    )
+    if area == "suburb" and d.get("area_name") in AREAS.values():
+        area_name = d["area_name"] + t(" · за город", " · қала сырты")
+    lines = [
+        area_name
+        + t(". Бесплатная доставка от ", ". Тегін жеткізу шегі — ")
+        + cash(threshold)
+        + "."
+    ]
+    if q["fee"]:
+        lines.append(
+            t("До бесплатной доставки ещё ", "Тегін жеткізуге тағы ")
+            + cash(q["gap"])
+            + "."
+        )
+    lines.append(t("Блюда — ", "Тағамдар — ") + cash(subtotal))
+    lines.append(
+        (t("Курьер от ", "Жеткізу кемінде ") + cash(q["fee"]))
+        if q["fee"]
+        else t("Бесплатная доставка", "Жеткізу тегін")
+    )
+    lines.append(
+        (t("Итого от ", "Барлығы кемінде ") if q["fee"] else t("Итого ", "Барлығы "))
+        + cash(q["total"])
+    )
+    if d.get("pay"):
+        lines.append(
+            t("Оплата — ", "Төлем — ") + pay_name(d, t) + t(" (демо)", " (сынақ)")
+        )
+    return "\n".join(lines)
+
+
+def pay_name(d, t):
+    return {
+        "cash": t("Наличные", "Қолма-қол"),
+        "card": t("Карта", "Карта"),
+        "Kaspi": "Kaspi",
+    }[d["pay"]]
+
+
+def asks_cost(p):
+    return bool(
+        re.search(
+            r"сколько|почем\b|стоимост|цена доставки|сумм\w* (?:с доставкой|к оплате)|итог\w* (?:с доставкой|к оплате)|канша|жеткизу куны|жеткизу багасы",
+            p,
+        )
+        and re.search(
+            r"достав|курьер|заплачу|платить|к оплате|в итоге|итоговая сумма|сколько всего|жеткиз|барлыгы|толе",
+            p,
+        )
+        and not re.search(
+            r"сколько (?:ждать|минут|времени|часов)|во сколько(?! обойдется)|канша минут|сагат нешеде|добав|убер|замени|удали|ауыстыр|косшы|измен|пересчитай|самовывоз|через \d|завтра|ертең|ертен",
+            p,
+        )
+    )
+
+
+def cost_turn(d, text, dt, t):
+    p = words(text)
+    if (
+        d.get("mode") != "delivery"
+        or not asks_cost(p)
+        or d.get("step") not in ("time", "address", "payment", "confirm", "fee", "zone")
+    ):
+        return None
+    if re.search(r"\d[\d ()+-]{8,}\d", text):
+        return None
+    bill = delivery_bill(d, dt, t)
+    if not d.get("zone"):
+        return bill
+    if d.get("step") in ("time", "address") and d.get("proposed") and not d.get("time"):
+        lead = re.split(
+            r"\b(?:сколько|какая|стоимость|цена|почем|во сколько|жеткизу|канша|барлыгы)\b",
+            p,
+            1,
+        )[0].strip()
+        lead = re.sub(r" (?:а|и|а тогда|тогда|ал)$", "", lead)
+        consent = answer_kind(lead) in ("yes", "fits") or lead in (
+            "время мне подходит",
+            "ия уакыт жарайды",
+            "иа уакыт жарайды",
+            "уакыт ынгайлы",
+            "ия уакыт ынгайлы",
+            "иа уакыт ынгайлы",
+        )
+        if re.search(
+            r"\b(?:нет|не|отмена|передумал\w*|если|жок|емес|егер|неудобно|раньше|позже|другое|или|но|стоп|отбой)\b|\d",
+            p,
+        ) or re.search(r"подходит\s*\?|жарайды\s*\?|да\s*\?|❌|👎", text.lower()):
+            consent = False
+        if consent:
+            d["step"] = (
+                "time"  # Also resume a 5.1 address prompt with an unaccepted slot.
+            )
+            # Acknowledging the time never approves a fee or places the order.
+            result = checkout(d, "", dt, t, "", False, True, False)
+            if d.get("step") == "payment":
+                return bill + "\n" + result
+            return result
+    return bill + "\n" + prompt(d, t)
+
+
 def checkout(d, s, dt, t, out, confirm, yes, no):
     import secrets
 
@@ -1738,14 +1883,9 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             anchor = dt
             if at.date() > dt.date():
                 anchor = at - timedelta(minutes=60)
-            first = nearest(i, anchor, mode)
             at = suggested_slot(i, anchor, mode)
-            if first != at and d.get("step") != "time":
-                out += (
-                    t("Ближайшее время ", "Ең ерте уақыт ")
-                    + first.strftime("%d.%m %H:%M")
-                    + ". "
-                )
+            if mode == "delivery" and d.get("zone"):
+                out += delivery_bill(d, dt, t) + "\n"
             out += (
                 t(
                     "Не успеем. На заказ нужно минимум 60 минут. Предлагаю ",
@@ -1886,26 +2026,34 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             else t("Самовывоз", "Өзі алып кету")
         )
     )
+    if mode == "delivery" and (
+        not d.get("address")
+        or (
+            full > max(d.get("budget", 10**9), d.get("approved", 0))
+            and not (d.get("step") == "fee" and yes)
+        )
+    ):
+        if d.get("time"):
+            out += (
+                t("Время доставки — ", "Жеткізу уақыты — ")
+                + datetime.fromisoformat(d["time"]).strftime("%d.%m %H:%M")
+                + "\n"
+            )
+        out += delivery_bill(d, dt, t) + "\n"
     if full > max(d.get("budget", 10**9), d.get("approved", 0)):
         if d.get("step") == "fee" and yes:
             d["approved"] = full
         else:
             return ask(
                 "fee",
-                cost
-                + ". Итого от "
-                + cash(full)
-                + ". Выше бюджета. Согласны? Или самовывоз?",
-                cost
-                + ". Кемінде "
-                + cash(full)
-                + ". Бюджеттен жоғары. Келісесіз бе? Әлде өзіңіз аласыз ба?",
+                "Выше бюджета. Согласны? Или самовывоз?",
+                "Бюджеттен жоғары. Келісесіз бе? Әлде өзіңіз аласыз ба?",
             )
     if mode == "delivery" and not d.get("address"):
         return ask(
             "address",
-            cost + ". Для теста укажите вымышленный адрес, например «Тестовая 7».",
-            cost + ". Ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
+            "Для теста укажите вымышленный адрес, например «Тестовая 7».",
+            "Ойдан шығарылған мекенжай жазыңыз, мысалы «Сынақ 7».",
         )
     if not d.get("time"):
         at = suggested_slot(i, dt, mode)
@@ -1932,16 +2080,14 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         )
     at = datetime.fromisoformat(d["time"])
     loc = d["address"] if mode == "delivery" else slot(i, at, mode)
-    pay = {
-        "cash": t("Наличные", "Қолма-қол"),
-        "card": t("Карта", "Карта"),
-        "Kaspi": "Kaspi",
-    }[d["pay"]]
+    pay = pay_name(d, t)
     label = {
         "pickup": "",
         "city": t("город", "қала"),
         "suburb": t("пригород", "қала сырты"),
     }[z]
+    if z == "suburb" and d.get("area_name") in AREAS.values():
+        label += " " + d["area_name"]
     summary = (
         f"{names[i]}\n{detail(cart)}\n{cash(amount)} · {cost}\n{label} {loc} · {at:%d.%m %H:%M}\n{pay} · DEMO\n"
         + (t("Итого от ", "Кемінде ") if fee else t("Итого ", "Барлығы "))

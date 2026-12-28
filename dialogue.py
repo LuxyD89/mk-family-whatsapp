@@ -805,6 +805,9 @@ def route(d, msg, dt, hint=None):
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
         d.pop("pending", None)
         return
+    receipt = b.cost_turn(d, msg, dt, t)
+    if receipt is not None:
+        return receipt
     if re.search(r"\b(?:не сравнивай|салыстырма\w*)\b", p):
         return budget_view(d, dt)
     if (
