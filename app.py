@@ -164,6 +164,16 @@ def conversation(c, sid, d, msg, dt):
 
 @app.get("/health/ai")
 def ai_health():
+    day=now().date().isoformat()
+    cap=intent_ai.limit()
+    used=None
+    try:
+        with closing(connect()) as c,c:
+            scope(c)
+            row=sql(c,"SELECT used FROM ai_usage WHERE day=?",(day,)).fetchone()
+            used=int(row[0]) if row else 0
+    except Exception:
+        pass
     return {
         "enabled": bool(intent_ai.limit()),
         "last_result": intent_ai.last_result,
@@ -172,62 +182,58 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "4.6",
+        "version": "4.7",
+        "daily_limit": cap,
+        "daily_used": used,
+        "daily_remaining": max(0,cap-used) if used is not None else None,
+        "quota_day": day,
+        "last_skip": intent_ai.last_skip,
+        "cooldown_seconds": max(0, int(intent_ai.cooldown_until-time.monotonic())),
+        "model": (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b") if intent_ai.provider()=="groq" else (os.getenv("OPENAI_MODEL") or "gpt-6-luna"),
     }
 
 
 def prepare_hint(sid, mid, text):
-    cap = intent_ai.limit()
-    if not cap or not (intent_ai.eligible(text) or intent_ai.follow_eligible(text)):
+    cap=intent_ai.limit()
+    def skip(reason):
+        intent_ai.last_skip=reason
         return None
+    if not cap:
+        return skip("disabled_or_missing_key")
+    if time.monotonic()<intent_ai.cooldown_until:
+        return skip("provider_cooldown")
+    if not (intent_ai.eligible(text) or intent_ai.follow_eligible(text)):
+        return skip("local_or_sensitive")
     try:
-        with closing(connect()) as c, c:
+        with closing(connect()) as c,c:
             scope(c)
-            if mid and sql(c, "SELECT 1 FROM seen WHERE mid=?", (mid,)).fetchone():
-                return None
-            snapshot = sql(
-                c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)
-            ).fetchone()
-            state = json.loads(snapshot[0]) if snapshot else {}
-            if (
-                state.get("blocked")
-                or state.get("pending")
-                or dialogue.RISK.search(words(text))
-            ):
-                return None
-            stage = None
+            if mid and sql(c,"SELECT 1 FROM seen WHERE mid=?",(mid,)).fetchone():
+                return skip("duplicate")
+            snapshot=sql(c,"SELECT data,stamp FROM chats WHERE sid=?",(sid,)).fetchone()
+            state=json.loads(snapshot[0]) if snapshot else {}
+            if state.get("blocked") or dialogue.RISK.search(words(text)):
+                return skip("operator_review")
+            stage=None
             if state.get("cart"):
+                stage=state.get("step","edit")
                 if not intent_ai.follow_eligible(text):
-                    return None
-                stage = state.get("step", "edit")
-                if stage not in {
-                    "edit",
-                    "offer",
-                    "mode",
-                    "zone",
-                    "fee",
-                    "limit",
-                    "time",
-                    "payment",
-                    "confirm",
-                    "address",
-                }:
-                    return None
-                if stage == "address" and not dialogue.CHEAP.search(bot.words(text)):
-                    return None
+                    return skip("local_or_sensitive")
+                if stage not in {"edit","offer","mode","zone","fee","limit","time","payment","confirm","address"}:
+                    return skip("unknown_stage")
+                # At sensitive checkout steps only clear informational questions
+                # that name an order-related topic may reach the model.
+                if stage in {"address","payment"} and not re.search(r"дешев|эконом|расход|бюджет|корзин|себет|арзан|сравни|сумм|вариант",words(text)):
+                    return skip("sensitive_stage")
             elif not intent_ai.eligible(text):
-                return None
-            reserved = sql(
-                c,
-                "INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",
-                (now().date().isoformat(), cap),
-            ).fetchone()
+                return skip("local_or_sensitive")
+            reserved=sql(c,"INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",(now().date().isoformat(),cap)).fetchone()
             if not reserved:
-                return None
-        return snapshot, intent_ai.infer(text, stage)
+                return skip("daily_limit")
+        intent_ai.last_skip="none"
+        return snapshot,intent_ai.infer(text,stage,intent_ai.safe_context(state) if stage else None)
     except Exception as exc:
-        print("MK_AI skipped", type(exc).__name__, flush=True)
-        return None
+        print("MK_AI skipped",type(exc).__name__,flush=True)
+        return skip("internal_error")
 
 
 def with_history(c, sid, d, msg, dt, action=None):
@@ -466,7 +472,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.6"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.7"}
     )
 
 
