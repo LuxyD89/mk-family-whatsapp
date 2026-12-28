@@ -182,7 +182,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "4.8",
+        "version": "4.9",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -209,8 +209,16 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    compare = order_plan.comparing(words(text))
+    if re.fullmatch(
+        r"(?:первый|второй|биринши|екинши|1|2|да|нет|ага|ок|ия|жок|подходит|доставка|самовывоз|наличные|карта|каспи|kaspi)",
+        words(text),
+    ):
+        return skip("simple_reply")
+    if intent_ai.FOLLOW_PRIVATE.search(bot.norm(text)):
+        return skip("privacy_or_restricted")
     if not (intent_ai.eligible(text) or intent_ai.follow_eligible(text)):
-        return skip("local_or_sensitive")
+        return skip(intent_ai.skip_reason(text))
     try:
         with closing(connect()) as c, c:
             scope(c)
@@ -226,7 +234,7 @@ def prepare_hint(sid, mid, text):
             if state.get("cart"):
                 stage = state.get("step", "edit")
                 if not intent_ai.follow_eligible(text):
-                    return skip("local_or_sensitive")
+                    return skip(intent_ai.skip_reason(text))
                 if stage not in {
                     "edit",
                     "offer",
@@ -240,18 +248,17 @@ def prepare_hint(sid, mid, text):
                     "address",
                 }:
                     return skip("unknown_stage")
-                # At sensitive checkout steps only clear informational questions
-                # that name an order-related topic may reach the model.
-                if stage in {"address", "payment"} and not re.search(
-                    r"дешев|эконом|расход|бюджет|корзин|себет|арзан|сравни|сумм|вариант",
-                    words(text),
-                ):
+                # Keep sensitive checkout steps local, including free-form addresses.
+                if stage in {"address", "payment", "confirm"}:
                     return skip("sensitive_stage")
             elif not intent_ai.eligible(text):
-                return skip("local_or_sensitive")
+                return skip(intent_ai.skip_reason(text))
+            if compare and stage not in ("address", "payment", "confirm"):
+                stage = "comparison"
             context = intent_ai.safe_context(state) if stage else None
             if (
                 stage
+                and not compare
                 and state.get("cheap_option")
                 and order_plan.relevant(words(text))
                 and intent_ai.provider() == "groq"
@@ -368,7 +375,29 @@ def with_history(c, sid, d, msg, dt, action=None):
     reasons = d.get("reason", [])
     result = dialogue.route(d, msg, dt, action)
     if result is None:
+        if (
+            not d.get("cart")
+            and (order_plan.comparing(p) or action == "compare")
+            and not dialogue.GUARD.search(p)
+            and not dialogue.RISK.search(p)
+        ):
+            d["want_compare"] = True
         result = conversation(c, sid, d, msg, dt)
+        if (
+            not old.get("cart")
+            and d.get("cart")
+            and d.get("step") in ("offer", "mode")
+            and not any(
+                d.get(k) for k in ("blocked", "ticket", "event", "exact", "mode")
+            )
+            and not dialogue.GUARD.search(p)
+            and not dialogue.RISK.search(p)
+            and (
+                order_plan.comparing(p) or action == "compare" or d.get("want_compare")
+            )
+        ):
+            d.pop("want_compare", None)
+            result = dialogue.comparison(d, dt, initial=True)
     if reviewed and d.get("cart") and reviewed != d["cart"]:
         d["reason"] = reasons
         dialogue.reset_checkout(d)
@@ -455,7 +484,10 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     else:
                         action = hint[1].get("intent")
                 else:
-                    msg = intent_ai.enrich(msg, d, hint[1])
+                    if hint[1].get("intent") == "compare":
+                        action = "compare"
+                    if "language" in hint[1]:
+                        msg = intent_ai.enrich(msg, d, hint[1])
             if hint and hint[0] != row and hint[1] and "actions" in hint[1]:
                 intent_ai.last_plan = "stale_context"
                 answer = dialogue.language(d)(
@@ -526,7 +558,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.8"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.9"}
     )
 
 

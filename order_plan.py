@@ -225,3 +225,39 @@ def parse(d, msg):
                 return "quantity"
             additions.append((matches[0], count))
     return Plan("current" if first else "economy", tuple(additions), preview)
+
+
+COMPARE = re.compile(
+    r"\b(?:сравн\w*|сопостав\w*|разниц\w*|чем отлич\w*|оба набора|обе корзины|(?:два|2|оба|пару|две)\s+(?:разн\w* )?(?:вариант\w*|набор\w*|комбо|альтернатив\w*)|салыстыр\w*|айырмашылы\w*|(?:еки|2) (?:турли )?(?:нуска\w*|жиынтык\w*)|екеуин)\b"
+)
+READ_ONLY = re.compile(
+    r"\b(?:не меняй|не изменяй|не трогай|не заменяй|без изменения|только покажи|пока просто|озгертпе\w*|тиспе\w*)\b"
+)
+
+
+def comparing(p):
+    if re.search(r"\b(?:не сравнивай|салыстырма\w*)\b", p):
+        return False
+    return bool(
+        COMPARE.search(p)
+        or (READ_ONLY.search(p) and re.search(r"дешев|экономн|арзан|подешевле", p))
+        or re.search(r"разнообраз\w* .*(?:бюджетн|экономн|дешев)", p)
+    )
+
+
+def selection(d, p):
+    if not d.get("cheap_option") or not d.get("pending", {}).get("choose"):
+        return None
+    match = re.fullmatch(
+        r"(?:(?:давай|выбираю|беру|берем|возьми|оставь|мне|хочу) )?(?:вариант |набор |нуска )?(1|2|первый|второй|биринши|екинши|экономный|разнообразный|арзан)(?: вариант| набор| нуска| нусканы| аламын| танда)?",
+        p,
+    )
+    if match:
+        return Plan(
+            (
+                "current"
+                if match[1] in ("1", "первый", "биринши", "разнообразный")
+                else "economy"
+            ),
+            (),
+        )
