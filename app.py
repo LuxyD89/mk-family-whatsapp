@@ -183,12 +183,17 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.0",
+        "version": "5.1",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
         "quota_day": day,
         "last_skip": intent_ai.last_skip,
+        "last_route": (
+            "model"
+            if intent_ai.last_skip == "none"
+            else ("not_checked" if intent_ai.last_skip == "not_checked" else "local")
+        ),
         "last_plan": intent_ai.last_plan,
         "cooldown_seconds": max(0, int(intent_ai.cooldown_until - time.monotonic())),
         "model": (
@@ -204,6 +209,7 @@ def prepare_hint(sid, mid, text):
 
     def skip(reason):
         intent_ai.last_skip = reason
+        intent_ai.last_plan = "skipped"
         return None
 
     if not cap:
@@ -595,7 +601,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.0"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "5.1"}
     )
 
 

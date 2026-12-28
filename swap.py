@@ -58,6 +58,7 @@ def canonical(name):
         (r"\b(?:чикен|чиккен|чикэн)\b", "чикен"),
         (r"\bпил[ао][вф](?:а|ов|ы|у|ка|га|ты|тына|ке)?\b", "пилав"),
         (r"\b(?:с курицей|куриный|куриных|куриные|из курицы)\b", "курица"),
+        (r"\bбульон(?:а|ов|ы|у|ды|дар|дарды)?\b", "бульон"),
         (r"\bайран(?:а|ов|ы|у|ды|га)?\b", "айран"),
         (r"\bдурум(?:а|ов|ы|у)?\b", "дурум"),
         (r"\bвод(?:у|ы)\b", "вода"),
@@ -96,15 +97,53 @@ class Swap:
     preview: bool
 
 
+# A preservation clause constrains the edit. It is never part of either dish title.
+KEEP_GROUP = re.compile(
+    r"\b(?:все )?остальн\w* (?:блюд\w*|позици\w*|порци\w*|еду)"
+    r"(?: и (?:напит\w*|айран\w*))? "
+    r"(?:не (?:трогай|меняй|изменяй)(?:те)?|оставь(?:те)?(?: как есть| без изменений)?|без изменений)\b"
+)
+KEEP_COUNT = re.compile(
+    r"\b(?:оставь(?:те)?|сохрани(?:те)?|не трогай(?:те)?|не меняй(?:те)?) "
+    r"(?:все )?("
+    + cp.N
+    + r") (.+?)(?= (?:как есть|без изменений|и покажи|и посчитай|мы все|замени|поменяй)\b|$)"
+    r"(?: как есть| без изменений)?"
+)
+
+
+def constraints(d, p):
+    """Check explicit retained amounts against the stored cart, without changing it."""
+    locked = set()
+    # Remove broad groups before individual drinks so their modifier isn't orphaned.
+    p = KEEP_GROUP.sub(" ", p)
+    for pattern in (KEEP, INFO):
+        p = re.sub(r"\b(?:" + pattern + r")\b", " ", p)
+    p = " ".join(p.split())
+    for match in KEEP_COUNT.finditer(p):
+        keys = resolve(match[2], d["cart"])
+        if len(keys) != 1 or d["cart"][keys[0]] != cp.num(match[1]):
+            return None
+        locked.add(keys[0])
+    p = KEEP_COUNT.sub(" ", p)
+    drinks = r"\b(?:" + PROTECT + r")\b"
+    if re.search(drinks, p):
+        locked.update(k for k in d["cart"] if bot.items[k]["kind"] == "drink")
+        locked.add("drink")
+    p = re.sub(drinks, " ", p)
+    return p, locked
+
+
 def parse(d, msg):
     p = bot.words(msg)
     if not requested(p):
         return None
     if re.search(r"[-−]\s*\d|\d[.,/]\d|👎|❌|\+\s*\d", msg):
         return "unclear"
-    protect = bool(re.search(r"\b(?:" + PROTECT + r")\b", p))
-    for pattern in (PROTECT, KEEP, INFO):
-        p = re.sub(r"\b(?:" + pattern + r")\b", " ", p)
+    checked = constraints(d, p)
+    if checked is None:
+        return "keep_count"
+    p, locked = checked
     p = re.sub(
         r"\b(?:слушай|пожалуйста|пж|лучше|давай|тогда|мне|плиз|только|из них)\b", " ", p
     )
@@ -148,13 +187,22 @@ def parse(d, msg):
         return "unclear"
 
     def side(s):
-        match = re.fullmatch(
-            r"(?:("
-            + cp.N
-            + r"|все|оба|обе|барлык) (?:порции |порций |шт |штуки |дана )?)?(.+)",
-            s,
+        # Quantity, unit, and a generic menu label are independent modifiers.
+        # An exact menu title (e.g. «Два бургера и наггетсы») takes precedence.
+        if any(
+            bot.words(x["name"]) == s and x["restaurant"] == bot.names[d["r"]]
+            for x in bot.items.values()
+        ):
+            return None, s
+        match = re.fullmatch(r"(?:(" + cp.N + r"|все|оба|обе|барлык) )?(.+)", s)
+        quantity, title = match.groups()
+        title = re.sub(r"^(?:порци(?:ю|и|й|я)|шт|штук[аи]?|дана)\s+", "", title)
+        title = re.sub(
+            r"^(?:блюд[оа]|позиц(?:ию|ии)|напит(?:ок|ка)|под названием)(?: под названием)?\s+",
+            "",
+            title,
         )
-        return match.groups()
+        return quantity, title
 
     a, old = side(m[1])
     b, new = side(m[2])
@@ -185,7 +233,9 @@ def parse(d, msg):
     dest = options[0]
     if dest == key:
         return "same"
-    if protect and any(bot.items[k]["kind"] == "drink" for k in (key, dest)):
+    if key in locked or dest in locked:
+        return "unclear"
+    if "drink" in locked and any(bot.items[k]["kind"] == "drink" for k in (key, dest)):
         return "unclear"
     item = bot.items[dest]
     if item["kind"] != bot.items[key]["kind"]:
@@ -240,6 +290,10 @@ def validated(obj, context):
 def messages(code, t):
     return t(
         *{
+            "keep_count": (
+                "Проверьте, что и сколько нужно оставить. Указанное количество не совпадает с корзиной.",
+                "Қай тағамды қанша қалдыру керегін тексеріңіз. Саны себетке сәйкес келмейді.",
+            ),
             "source": (
                 "Какое блюдо из корзины заменить? Укажите полное название и количество.",
                 "Себеттегі қай тағамды ауыстырайын? Толық атауы мен санын жазыңыз.",

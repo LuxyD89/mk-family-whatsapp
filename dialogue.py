@@ -1091,17 +1091,41 @@ def replace_item(d, msg, dt, hint, confirmed=None):
         if plan == "source":
             return answer + "\n" + summary(d, dt)
         if plan == "target":
-            options = [
-                x
-                for x in b.candidates(d["r"], d)
-                if x["id"] not in d["cart"] and x["kind"] == "main"
-            ]
-            if options:
+            # Only suggest a close title from this restaurant. Never pick the first row.
+            from difflib import SequenceMatcher
+
+            text = b.words(msg)
+            pool = swap.catalog(d)
+            matches = []
+            for key, name in pool.items():
+                if key in d["cart"]:
+                    continue
+                title = swap.canonical(name)
+                if len(title) < 4:
+                    continue
+                words = swap.canonical(text).split()
+                size = len(title.split())
+                for start in range(len(words) - size + 1):
+                    phrase = " ".join(words[start : start + size])
+                    if abs(len(title) - len(phrase)) > 3:
+                        continue
+                    score = SequenceMatcher(None, title, phrase).ratio()
+                    if score >= 0.88:
+                        matches.append((score, key))
+            if matches:
                 answer += (
                     "\n"
-                    + t("В меню есть ", "Мәзірде бар ")
-                    + detail({options[0]["id"]: 1})
+                    + t("Возможно, вы имели в виду ", "Мүмкін, осы тағамды іздедіңіз ")
+                    + detail({max(matches)[1]: 1})
+                    + "?"
                 )
+            else:
+                answer += "\n" + t(
+                    "В меню есть список доступных позиций. Напишите «меню».",
+                    "Қолжетімді тағамдарды көру үшін «мәзір» деп жазыңыз.",
+                )
+        if plan == "keep_count":
+            answer += "\n" + summary(d, dt)
         return answer
     if plan.quantity is None:
         d["swap_count"] = dict(

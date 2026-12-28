@@ -141,6 +141,11 @@ def limit():
     )
 
 
+def allowed_format(s):
+    # Quotes are punctuation only. Privacy filters still inspect the original input.
+    return bool(re.fullmatch(r"""[а-яa-z0-9 .,!?;:₸–—«»“”„"'-]+""", s))
+
+
 def eligible(text):
     s = bot.norm(text)
     if (
@@ -151,7 +156,7 @@ def eligible(text):
         in ("yes", "no", "confirm")
     ):
         return False
-    if not re.fullmatch(r"[а-яa-z0-9 .,!?;:₸–—\-]+", s) or not re.search("[а-я]{3}", s):
+    if not allowed_format(s) or not re.search("[а-я]{3}", s):
         return False
     if (
         re.search("привет|салем|помощь|басы[н]|статус|повтор|жок|отказ", s)
@@ -263,7 +268,7 @@ last_plan = "not_called"
 
 def follow_eligible(text):
     s = bot.norm(text)
-    if not 8 <= len(text) <= 280 or not re.fullmatch(r"[а-яa-z0-9 .,!?;:₸–—-]+", s):
+    if not 8 <= len(text) <= 280 or not allowed_format(s):
         return False
     if FOLLOW_PRIVATE.search(s) or bot.answer_kind(s) in ("yes", "confirm", "fits"):
         return False
@@ -327,7 +332,7 @@ def skip_reason(text):
         return "privacy_or_restricted"
     if bot.answer_kind(s) in ("yes", "fits", "confirm"):
         return "simple_reply"
-    if not re.fullmatch(r"[а-яa-z0-9 .,!?;:₸–—-]+", s):
+    if not allowed_format(s):
         return "unsupported_format"
     if PRIVATE.search(s) or CONTROL.search(s):
         return "local_command"
