@@ -809,10 +809,15 @@ def route(d, msg, dt, hint=None):
                 "Себет өзгерген жоқ. Бағалар мәзірден алынады.",
             )
         return replace_item(d, msg, dt, hint)
-    if GUARD.search(p):
+    if GUARD.search(re.sub(r"\bбесплатно\b", "", p)):
         return
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
         d.pop("pending", None)
+        return
+    resized = resize_choice(d, msg, dt, t)
+    if resized is not None:
+        return resized
+    if GUARD.search(p):
         return
     receipt = b.cost_turn(d, msg, dt, t)
     if receipt is not None:
@@ -878,6 +883,13 @@ def route(d, msg, dt, hint=None):
     if plan is None:
         plan = op.parse(d, msg)
     if plan is not None:
+        if plan == "clarify" and not re.search(
+            r"напит|сусын|айран|воду|сок\b|колу|добав|косшы", p
+        ):
+            return t(
+                "Корзину не менял. Какой набор выбрать — первый или второй?",
+                "Себет өзгерген жоқ. Бірінші нұсқаны таңдайсыз ба, әлде екіншісін бе?",
+            )
         return execute_plan(d, plan, dt, hint)
     if isinstance(hint, dict):
         hint = None
@@ -1301,6 +1313,131 @@ def fresh_recommendation(d, msg, dt):
             + "\n"
             + result
         )
+    d.clear()
+    d.update(trial)
+    return result
+
+
+def resize_choice(d, msg, dt, t):
+    """Reprice an explicit selection with updated party size before asking about extras."""
+    p = b.words(msg)
+    saved = d.get("pending", {})
+    if not saved.get("choose") or not op.has(op.PICK, p):
+        return
+    first = op.has(op.FIRST, p)
+    second = op.has(op.CHOICE, p)
+    if (
+        first == second
+        or op.READ_ONLY.search(p)
+        or re.search(
+            r"\b(?:не беру|не выбираю|не меняй|не надо|не пересчитывай|если|егер|только покажи|не хочу|отмена|не трогай)\b",
+            p,
+        )
+    ):
+        return
+    change = cp.parse(b.norm(msg), d)
+    if change.guests is None and change.budget is None and not b.place(p):
+        return
+    if op.has(op.ADD, p) or re.search(
+        "напит|айран|сусын|удали|убери|самовывоз|через|завтра|подтвер|вместо|без мяса|без мол|без лука|без свин|без сыр|оплач|кас[пб]и|kaspi",
+        p,
+    ):
+        return
+    n = change.guests if change.guests is not None else d["n"]
+    limit = change.budget if change.budget is not None else d.get("budget")
+    if (
+        change.ambiguous
+        or not 1 <= n <= 50
+        or not limit
+        or not 0 < limit <= 100_000_000
+    ):
+        return t(
+            "Уточните число гостей и бюджет. Корзина сохранена.",
+            "Адам санын және бюджетті нақтылаңыз. Себет сақталды.",
+        )
+    if not valid_option(d, saved, dt):
+        return t(
+            "Условия изменились. Сравните наборы заново.",
+            "Шарттар өзгерді. Нұсқаларды қайта салыстырыңыз.",
+        )
+    trial = deepcopy(d)
+    trial.update(n=n, budget=limit)
+    if re.search("без остр|неостр|не едят остр|ащы емес|ащы жеме", p):
+        trial.update(mild=True, hot=False)
+    chosen = saved["before" if first else "after"]
+    fixed = {k: q for k, q in chosen.items() if items[k]["kind"] != "main"}
+    mains = {k: q for k, q in chosen.items() if k not in fixed}
+    if sum(mains.values()) != d["n"] or any(not b.ok(items[k], trial) for k in chosen):
+        return t(
+            "Нужен новый подбор. Корзина сохранена.",
+            "Қайта таңдау қажет. Себет сақталды.",
+        )
+    area = b.place(p)
+    if area or re.search("за город|кала сырт|по городу|кала иш", p):
+        suburb = area or re.search("за город|кала сырт", p)
+        trial.update(mode="delivery", zone="suburb" if suburb else "city")
+        if trial.get("area_name") != area or d.get("zone") != trial["zone"]:
+            trial.pop("address", None)
+        trial.pop("area_name", None)
+        if area:
+            trial["area_name"] = area
+    elif re.search("достав|жеткиз", p):
+        trial["mode"] = "delivery"
+    if second:
+        if len(mains) != 1:
+            return
+        new = {next(iter(mains)): n}
+    else:
+        # Retain the selected dishes when an even split fits.
+        keys = list(mains)
+        new = {
+            k: n // len(keys) + int(j < n % len(keys)) for j, k in enumerate(keys[:n])
+        }
+        if n == d["n"]:
+            new = mains.copy()
+        if amount(trial, {**fixed, **new}, dt) > limit:
+            new = b.choose(trial["r"], dict(trial, budget=limit - total(fixed)))
+    if not new or sum(new.values()) != n:
+        return t(
+            "Не удалось подобрать набор. Корзина сохранена.",
+            "Жиынтық табылмады. Себет сақталды.",
+        )
+    trial["cart"] = {**fixed, **new}
+    bill = amount(trial, trial["cart"], dt)
+    if bill > limit:
+        return (
+            budget_view(trial, dt)
+            + "\n"
+            + t(
+                "Это расчёт. Бюджет превышен, корзину не менял. Подобрать дешевле?",
+                "Бұл тек есеп. Бюджеттен артық, себет өзгерген жоқ. Арзанырақ нұсқа керек пе?",
+            )
+        )
+    reset_checkout(trial)
+    for key in ("cheap_option", "offer_price", "time", "ready_key"):
+        trial.pop(key, None)
+    message = (
+        t(
+            f"Набор {1 if first else 2} · {n} чел. · бюджет {cash(limit)}",
+            f"{1 if first else 2}-нұсқа · {n} адам · бюджет {cash(limit)}",
+        )
+        + "\n"
+    )
+    if (
+        trial.get("mode") == "delivery"
+        and trial.get("zone")
+        and not trial.get("address")
+    ):
+        message += b.names[trial["r"]] + "\n" + detail(trial["cart"]) + "\n"
+        message += (
+            t("Остаток с доставкой", "Жеткізуден кейінгі қалдық")
+            + (" " if bill == total(trial["cart"]) else t(" не более ", " ең көбі "))
+            + cash(limit - bill)
+            + "\n"
+        )
+    else:
+        message += budget_view(trial, dt) + "\n"
+    result = b.checkout(trial, "", dt, t, message, False, False, False)
     d.clear()
     d.update(trial)
     return result

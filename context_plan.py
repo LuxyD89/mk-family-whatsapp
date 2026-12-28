@@ -94,7 +94,7 @@ def parse(s, state):
     delta = re.search(rf"\b(?:{MONEY_LABEL}\s+)?(?:увелич\w*|подним\w*|прибав\w*|добав\w*|сниз\w*|уменьш\w*|сократ\w*)\s+(?:{MONEY_LABEL}\s+)?на\s+({MONEY})\s*({UNIT})?(?:\s*(?:тенге|тг|₸))?\b",s)
     if delta and isinstance(oldb,int) and re.search(MONEY_LABEL,s):
         b=oldb+(-1 if re.search("сниз|уменьш|сократ",delta[0]) else 1)*money(delta[1],delta[2])
-    elif m:=re.search(rf"\b{MONEY_LABEL}\s+(?:теперь\s+|стал\w*\s+|будет\s+|до\s+|всего\s+|сейчас\s+|не\s+более\s+|[:=]\s*)*({MONEY})\s*({UNIT})?(?:\s*(?:тенге|тг|₸))?",s):
+    elif m:=re.search(rf"\b{MONEY_LABEL}\s+(?:тоже\s+|(?:сократил[аи]?сь|сократился|уменьшился|снизился|вырос|увеличился|урезали|снизили|сократили)\s+до\s+|теперь\s+|стал\w*\s+|будет\s+|до\s+|всего\s+|сейчас\s+|не\s+более\s+|[:=]\s*)*({MONEY})\s*({UNIT})?(?:\s*(?:тенге|тг|₸))?",s):
         # A bare word/digit needs monetary context; "бюджет 15к" is absolute.
         if not re.match(r"\s+(?:человек|гост|айран|напит)",s[m.end():]):
             b=money(m[1],m[2])
