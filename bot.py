@@ -229,7 +229,9 @@ def candidates(i, d):
                 if not re.search(r"\bчай\b", title):
                     continue
             elif q == "ролл":
-                if ("ролл" not in title and cat != "роллы") or re.search("бургер|онигири",title):
+                if ("ролл" not in title and cat != "роллы") or re.search(
+                    "бургер|онигири", title
+                ):
                     continue
             elif q == "бургер":
                 if "бургер" not in title and cat != "бургер":
@@ -438,7 +440,7 @@ def offer_decision(d, s):
         return True
 
 
-def restaurant_reason(d, t):
+def restaurant_reason(d, t, include_prompt=True):
     cart = d["cart"]
     i = d["r"]
     amount = total(cart)
@@ -483,7 +485,7 @@ def restaurant_reason(d, t):
         )
     else:
         reason += t(f" Еда обойдётся в {cost}.", f" Тағамдар құны — {cost}.")
-    return reason + "\n" + prompt(d, t)
+    return reason + "\n" + prompt(d, t) if include_prompt else reason
 
 
 def prompt(d, t):
@@ -690,13 +692,19 @@ def basket(d, s, dt, t, reset):
     if n:
         prospective[k] = n
     else:
-        prospective.pop(k,None)
-    if n>old and "budget" in d:
-        fee = quote(total(prospective),d.get("zone","city"),minute(dt))["fee"] if d.get("mode")=="delivery" and d.get("zone") in ("city","suburb") else 0
-        projected=total(prospective)+fee
-        if projected>d["budget"]:
-            return t(f"С этим изменением получится {cash(projected)}, выше бюджета на {cash(projected-d['budget'])}. Корзина сохранена. Можно увеличить бюджет или уменьшить количество.",
-                     f"Барлығы {cash(projected)}, бюджеттен {cash(projected-d['budget'])} артық. Себет сақталды.")
+        prospective.pop(k, None)
+    if n > old and "budget" in d:
+        fee = (
+            quote(total(prospective), d.get("zone", "city"), minute(dt))["fee"]
+            if d.get("mode") == "delivery" and d.get("zone") in ("city", "suburb")
+            else 0
+        )
+        projected = total(prospective) + fee
+        if projected > d["budget"]:
+            return t(
+                f"С этим изменением получится {cash(projected)}, выше бюджета на {cash(projected-d['budget'])}. Корзина сохранена. Можно увеличить бюджет или уменьшить количество.",
+                f"Барлығы {cash(projected)}, бюджеттен {cash(projected-d['budget'])} артық. Себет сақталды.",
+            )
     if n:
         cart[k] = n
     else:
@@ -993,7 +1001,9 @@ def reply(d, text, dt=None):
         )
     for k in list(d.get("cart", {})):
         if k not in items or not items[k].get("available", True):
-            title = items[k]["name"] if k in items else t("Позиция меню", "Мәзірдегі тағам")
+            title = (
+                items[k]["name"] if k in items else t("Позиция меню", "Мәзірдегі тағам")
+            )
             d["cart"].pop(k)
             for key in ("ready", "offer", "approved", "proposed"):
                 d.pop(key, None)
@@ -1005,8 +1015,8 @@ def reply(d, text, dt=None):
                 " қазір жоқ. Себеттен алынды. Басқа тағам таңдаңыз.",
             )
     if d.get("offer") and d["offer"] not in items:
-        d.pop("offer",None)
-        d["step"]="edit"
+        d.pop("offer", None)
+        d["step"] = "edit"
     if (
         d.get("offer")
         and d.get("offer_price", items[d["offer"]]["price_kzt"])
@@ -1225,8 +1235,9 @@ def reply(d, text, dt=None):
     if b is not None and b <= 0:
         return t("Укажите положительный бюджет в тенге.", "Бюджетті теңгемен жазыңыз.")
     n = number(s)
-    if not d.get("cart") and re.search(r"\b(?:нас|биз|гостей)\b",s):
+    if not d.get("cart") and re.search(r"\b(?:нас|биз|гостей)\b", s):
         from context_plan import parse
+
         parsed = parse(s, d)
         if parsed.ambiguous:
             return t("Сколько гостей будет в итоге?", "Неше адам болады?")
@@ -1290,13 +1301,25 @@ def reply(d, text, dt=None):
     if exact and not exact["review"] and (not q or len(s) > 9):
         q = norm(exact["name"])
         route = names.index(exact["restaurant"])
-    if not exact and not q and not d.get("cart") and has(r"\b(?:хочу|хотим|закажи|заказать|дайте|принесите)\b"):
-        normalized=words(s)
-        matches=[x for x in items.values() if len(words(x["name"]).split())>=2
-                 and re.search(r"\b"+re.escape(words(x["name"]))+r"\b",normalized)
-                 and not x["review"] and (route is None or names.index(x["restaurant"])==route)]
-        if len(matches)==1:
-            exact=matches[0];q=norm(exact["name"]);route=names.index(exact["restaurant"])
+    if (
+        not exact
+        and not q
+        and not d.get("cart")
+        and has(r"\b(?:хочу|хотим|закажи|заказать|дайте|принесите)\b")
+    ):
+        normalized = words(s)
+        matches = [
+            x
+            for x in items.values()
+            if len(words(x["name"]).split()) >= 2
+            and re.search(r"\b" + re.escape(words(x["name"])) + r"\b", normalized)
+            and not x["review"]
+            and (route is None or names.index(x["restaurant"]) == route)
+        ]
+        if len(matches) == 1:
+            exact = matches[0]
+            q = norm(exact["name"])
+            route = names.index(exact["restaurant"])
     if has("казак|казах") and not q:
         q = "бешбармак"
     if has("без мяса|етсиз|без глютен|глютенсиз"):
@@ -1337,9 +1360,16 @@ def reply(d, text, dt=None):
             has("сытн|легк|женил|офис|тойымды"),
         ]
     )
-    unresolved_dish = bool(not q and route is None and not ps and not avoid and
-        has(r"\b(?:хочу|хотим|хотелось|закажи|заказать|дайте|принесите)\s+\w+") and
-        not has(r"что.нибудь|чего.нибудь|поесть|покуш|перекус|питат|еда|еду|сытн|вкусн|нормальн|завтрак|ужин|обед|наесть|голод|пообед|поужин|что.+предлож|накорми|по горячему|горячее|компани|кухн|блюд"))
+    unresolved_dish = bool(
+        not q
+        and route is None
+        and not ps
+        and not avoid
+        and has(r"\b(?:хочу|хотим|хотелось|закажи|заказать|дайте|принесите)\s+\w+")
+        and not has(
+            r"что.нибудь|чего.нибудь|поесть|покуш|перекус|питат|еда|еду|сытн|вкусн|нормальн|завтрак|ужин|обед|наесть|голод|пообед|поужин|что.+предлож|накорми|по горячему|горячее|компани|кухн|блюд"
+        )
+    )
     prefix = (
         t(
             "Такого ресторана в сети нет. Предлагаю вместо него ",
@@ -1349,11 +1379,19 @@ def reply(d, text, dt=None):
         else ""
     )
     if unresolved_dish and d.get("cart"):
-        return t("Не нашёл точное блюдо из запроса. Текущая корзина сохранена. Уточните название или напишите «меню».","Сұраған тағам табылмады. Себет сақталды. Атауын нақтылаңыз немесе «мәзір» деп жазыңыз.")
-    if unresolved_dish and (n or d.get("n")) and (b or d.get("budget")) and not d.get("cart"):
+        return t(
+            "Не нашёл точное блюдо из запроса. Текущая корзина сохранена. Уточните название или напишите «меню».",
+            "Сұраған тағам табылмады. Себет сақталды. Атауын нақтылаңыз немесе «мәзір» деп жазыңыз.",
+        )
+    if (
+        unresolved_dish
+        and (n or d.get("n"))
+        and (b or d.get("budget"))
+        and not d.get("cart")
+    ):
         prefix += t(
             "Точного блюда из запроса в меню не нашёл. Предлагаю альтернативу из доступных позиций.\n",
-            "Сұраған тағам мәзірден табылмады. Қолжетімді балама ұсынамын.\n"
+            "Сұраған тағам мәзірден табылмады. Қолжетімді балама ұсынамын.\n",
         )
     if has("по старой цене|вчера стоил|стоил[аи]? [0-9]"):
         prefix += t(
@@ -1401,7 +1439,15 @@ def reply(d, text, dt=None):
         # a previously declined upsell is not repeated.
         if d.get("offer") and not d.get("declined"):
             d["offered"] = False
-        for k in ("cart", "offer", "ready", "ready_key", "approved", "pending", "cheap_option"):
+        for k in (
+            "cart",
+            "offer",
+            "ready",
+            "ready_key",
+            "approved",
+            "pending",
+            "cheap_option",
+        ):
             d.pop(k, None)
         if b is not None:
             d["budget"] = b
@@ -1410,7 +1456,8 @@ def reply(d, text, dt=None):
         if route is not None:
             d["route"] = route
         if q:
-            if q != d.get("q"): d.pop("extra",None)
+            if q != d.get("q"):
+                d.pop("extra", None)
             d["q"] = q
         if exact and (not q or len(s) > 9):
             d["exact"] = exact["id"]
@@ -1429,12 +1476,24 @@ def reply(d, text, dt=None):
         if has("сытн|тойымды|нажорист|наесться|наелись|тойып"):
             d["hearty"] = True
         if q:
-            ingredient=has(r"\b(?:пицц\w*|донер\w*|паст\w*|бургер\w*|ролл\w*|суп\w*|лагман\w*|плов\w*|салат\w*)\s+(?:с|со|из)\s+([а-я]{4,25})")
-            if ingredient and ingredient[1] not in {"собой","друзьями","доставкой","семьей","ребенком","напитком","гарниром","этим","того"}:
-                word=ingredient[1]
-                stem=re.sub(r"(ами|ями|ом|ем|ою|ой|ей|ы|а|и|у|я)$","",word)
-                if len(stem)>=3:
-                    d["extra"]=stem
+            ingredient = has(
+                r"\b(?:пицц\w*|донер\w*|паст\w*|бургер\w*|ролл\w*|суп\w*|лагман\w*|плов\w*|салат\w*)\s+(?:с|со|из)\s+([а-я]{4,25})"
+            )
+            if ingredient and ingredient[1] not in {
+                "собой",
+                "друзьями",
+                "доставкой",
+                "семьей",
+                "ребенком",
+                "напитком",
+                "гарниром",
+                "этим",
+                "того",
+            }:
+                word = ingredient[1]
+                stem = re.sub(r"(ами|ями|ом|ем|ою|ой|ей|ы|а|и|у|я)$", "", word)
+                if len(stem) >= 3:
+                    d["extra"] = stem
         if has("ананас|дракон|трюфел|единорог|кревет|лосос|пепперони|маргарит"):
             d["extra"] = has(
                 "ананас|дракон|трюфел|единорог|кревет|лосос|пепперони|маргарит"
@@ -1603,6 +1662,8 @@ def reply(d, text, dt=None):
             + cash(total(cart))
             + "\n"
         )
+        if has(r"почему|объясни|неге|тусиндир|неликтен"):
+            prefix += restaurant_reason(d, t, False) + "\n"
         if d.get("mild"):
             prefix += t(
                 "По меню неострое.\n",

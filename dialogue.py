@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import timedelta
 import bot as b
 import context_plan as cp
+import order_plan as op
 from bot import cash, detail, total, items
 
 RISK = re.compile(
@@ -62,7 +63,8 @@ def summary(d, dt, cart=None):
     fee = cost - total(cart)
     extra = ("\n" + t("Доставка от ", "Жеткізу құны ") + cash(fee)) if fee else ""
     return (
-        (b.names[d["r"]] + "\n" if "r" in d else "") + detail(cart)
+        (b.names[d["r"]] + "\n" if "r" in d else "")
+        + detail(cart)
         + extra
         + "\n"
         + (t("Итого от ", "Кемінде ") if fee else t("Итого ", "Барлығы "))
@@ -85,10 +87,12 @@ def reset_checkout(d):
 
 
 def resume(d, dt, prefix, preserve_offer=False):
-    old_offer=bool(d.get("offer")) and not d.get("declined") and d.get("step")=="offer"
+    old_offer = (
+        bool(d.get("offer")) and not d.get("declined") and d.get("step") == "offer"
+    )
     reset_checkout(d)
     if preserve_offer and old_offer:
-        d["offered"]=False
+        d["offered"] = False
     return b.checkout(d, "", dt, language(d), prefix + "\n", False, False, False)
 
 
@@ -109,11 +113,9 @@ def propose(d, new, dt, reason):
         d["cheap_option"] = deepcopy(d["pending"])
 
 
-def accept(d, dt):
-    t = language(d)
-    a = d.pop("pending")
+def valid_option(d, a, dt):
     cart = a["after"]
-    if (
+    return not (
         a["before"] != d["cart"]
         or any(d.get(k) != v for k, v in a["fields"].items())
         or a["prices"] != prices({**d["cart"], **cart})
@@ -127,14 +129,24 @@ def accept(d, dt):
         or a["cost"] != amount(d, cart, dt)
         or a["cost"] > d.get("budget", 10**9)
         or not b.slot(d["r"], dt + timedelta(minutes=60), d.get("mode", "pickup"))
-    ):
+    )
+
+
+def accept(d, dt):
+    t = language(d)
+    a = d.pop("pending")
+    cart = a["after"]
+    if not valid_option(d, a, dt):
         return t(
             "Условия изменились. Корзину не менял. Запросите новый расчёт.",
             "Шарттар өзгерді. Себет өзгерген жоқ. Қайта есептеуді сұраңыз.",
         )
     d["cart"] = cart
     return resume(
-        d, dt, t("Обновил корзину.\n", "Себет жаңартылды.\n") + summary(d, dt), preserve_offer=a["reason"]=="cheap"
+        d,
+        dt,
+        t("Обновил корзину.\n", "Себет жаңартылды.\n") + summary(d, dt),
+        preserve_offer=a["reason"] == "cheap",
     )
 
 
@@ -167,12 +179,16 @@ def cheaper(d, dt, hearty=False):
     propose(d, new, dt, "cheap")
     return (
         t(
-            f"Можно сэкономить {cash(old-cost)}. По одной основной порции на человека.",
-            f"{cash(old-cost)} үнемдеуге болады. Әр адамға бір негізгі тағамнан.",
+            f"Вариант 2. Можно сэкономить {cash(old-cost)}. По одной основной порции на человека.",
+            f"2-нұсқа. {cash(old-cost)} үнемдеуге болады. Әр адамға бір негізгі тағамнан.",
         )
         + "\n"
         + summary(d, dt, new)
-        + ("\n" + t("Остаток бюджета: ", "Бюджет қалдығы: ") + cash(d["budget"]-cost) if "budget" in d else "")
+        + (
+            "\n" + t("Остаток бюджета: ", "Бюджет қалдығы: ") + cash(d["budget"] - cost)
+            if "budget" in d
+            else ""
+        )
         + "\n"
         + t("Заменить набор?", "Жиынтықты ауыстырайық па?")
     )
@@ -269,8 +285,10 @@ def adjust(d, p, dt, was_cheap, raw=None):
     t = language(d)
     plan = cp.parse(b.norm(raw or p), d)
     if plan.ambiguous:
-        return t("Уточните, сколько гостей будет в итоге. Корзину не менял.",
-                 "Адам саны қанша болады? Себет өзгерген жоқ.")
+        return t(
+            "Уточните, сколько гостей будет в итоге. Корзину не менял.",
+            "Адам саны қанша болады? Себет өзгерген жоқ.",
+        )
     guests, limit = plan.guests, plan.budget
     if guests is None and limit is None:
         return
@@ -279,141 +297,304 @@ def adjust(d, p, dt, was_cheap, raw=None):
         p,
     ):
         return
-    if re.search(r"\b(?:не меняй|не изменяй|не пересчитывай|не добавляй|не надо менять)\b",p):
-        return t("Корзина без изменений.", "Себет өзгерген жоқ.") + "\n" + summary(d,dt)
+    if re.search(
+        r"\b(?:не меняй|не изменяй|не пересчитывай|не добавляй|не надо менять)\b", p
+    ):
+        return (
+            t("Корзина без изменений.", "Себет өзгерген жоқ.") + "\n" + summary(d, dt)
+        )
     trial = deepcopy(d)
     if guests is not None:
         if not 1 <= guests <= 50:
-            return t("Укажите от 1 до 50 гостей. Корзину не менял.", "1–50 адам санын көрсетіңіз. Себет өзгерген жоқ.")
+            return t(
+                "Укажите от 1 до 50 гостей. Корзину не менял.",
+                "1–50 адам санын көрсетіңіз. Себет өзгерген жоқ.",
+            )
         trial["n"] = guests
     if limit is not None:
         if not 1 <= limit <= 100_000_000:
-            return t("Укажите положительный бюджет. Корзину не менял.", "Бюджетті нақтылаңыз. Себет өзгерген жоқ.")
+            return t(
+                "Укажите положительный бюджет. Корзину не менял.",
+                "Бюджетті нақтылаңыз. Себет өзгерген жоқ.",
+            )
         trial["budget"] = limit
-    if re.search("без остр|неостр|не остр|ащы емес|ащы болмасын|рот не горел|не жгло", p):
+    if re.search(
+        "без остр|неостр|не остр|ащы емес|ащы болмасын|рот не горел|не жгло", p
+    ):
         trial.update(mild=True, hot=False)
     elif re.search("остр|ащы", p):
         return
     if re.search("сытн|наелись|тойымды", p):
         trial["hearty"] = True
-    if b.proteins(p) and not set(b.proteins(p)).intersection(d.get("protein",[])):
+    if b.proteins(p) and not set(b.proteins(p)).intersection(d.get("protein", [])):
         return
-    if any(re.search(k,p) and b.terms[k] != d.get("q") for k in b.terms if k != "айран"):
+    if any(
+        re.search(k, p) and b.terms[k] != d.get("q") for k in b.terms if k != "айран"
+    ):
         return
-    if not b.slot(trial["r"],dt+timedelta(minutes=60),trial.get("mode","pickup")) and not trial.get("time"):
-        at=b.nearest(trial["r"],dt,trial.get("mode","pickup"))
-        return t("Кухня сейчас закрыта. Ближайшее время: ", "Асхана жабық. Ең ерте уақыт: ")+at.strftime("%d.%m %H:%M")+t(". Корзина сохранена.", ". Себет сақталды.")
+    if not b.slot(
+        trial["r"], dt + timedelta(minutes=60), trial.get("mode", "pickup")
+    ) and not trial.get("time"):
+        at = b.nearest(trial["r"], dt, trial.get("mode", "pickup"))
+        return (
+            t(
+                "Кухня сейчас закрыта. Ближайшее время: ",
+                "Асхана жабық. Ең ерте уақыт: ",
+            )
+            + at.strftime("%d.%m %H:%M")
+            + t(". Корзина сохранена.", ". Себет сақталды.")
+        )
     # Existing extras stay as purchased quantities; reserve their costs before selecting mains.
-    fixed = {k:n for k,n in d["cart"].items() if items[k]["kind"] in ("drink","dessert") and not d.get("q")}
+    fixed = {
+        k: n
+        for k, n in d["cart"].items()
+        if items[k]["kind"] in ("drink", "dessert") and not d.get("q")
+    }
     selection = dict(trial)
     if "budget" in selection:
         selection["budget"] -= total(fixed)
     new = b.choose(trial["r"], selection)
     if not new:
-        return t("Не нашёл подходящий набор. Корзина сохранена.", "Сәйкес жинақ жоқ. Себет сақталды.")
-    for k,n in fixed.items():
-        new[k]=new.get(k,0)+n
-    if not all(b.ok(items[k],trial) and 1<=n<=50 for k,n in new.items()):
-        return t("Не все позиции подходят. Корзина сохранена.", "Бәрі сәйкес емес. Себет сақталды.")
-    trial["cart"]=new
-    cost=amount(trial,new,dt)
-    if cost > trial.get("budget",10**9):
-        return t(f"Набор на {trial['n']} чел. стоит {cash(cost)} и выходит за бюджет. Прежняя корзина сохранена. Увеличим бюджет или уменьшим число порций?",
-                 f"{trial['n']} адамға {cash(cost)}, бюджеттен артық. Себет сақталды. Бюджетті арттырамыз ба?")
+        return t(
+            "Не нашёл подходящий набор. Корзина сохранена.",
+            "Сәйкес жинақ жоқ. Себет сақталды.",
+        )
+    for k, n in fixed.items():
+        new[k] = new.get(k, 0) + n
+    if not all(b.ok(items[k], trial) and 1 <= n <= 50 for k, n in new.items()):
+        return t(
+            "Не все позиции подходят. Корзина сохранена.",
+            "Бәрі сәйкес емес. Себет сақталды.",
+        )
+    trial["cart"] = new
+    cost = amount(trial, new, dt)
+    if cost > trial.get("budget", 10**9):
+        return t(
+            f"Набор на {trial['n']} чел. стоит {cash(cost)} и выходит за бюджет. Прежняя корзина сохранена. Увеличим бюджет или уменьшим число порций?",
+            f"{trial['n']} адамға {cash(cost)}, бюджеттен артық. Себет сақталды. Бюджетті арттырамыз ба?",
+        )
     # Clearing all dependent confirmation state also invalidates old options.
     had_offer = bool(d.get("offer")) and not d.get("declined")
     reset_checkout(trial)
-    trial.pop("cheap_option",None)
-    out=t(f"Пересчитал на {trial['n']} чел.\n", f"{trial['n']} адамға есептедім.\n")+budget_view(trial,dt)
+    trial.pop("cheap_option", None)
+    out = t(
+        f"Пересчитал на {trial['n']} чел.\n", f"{trial['n']} адамға есептедім.\n"
+    ) + budget_view(trial, dt)
     if plan.preview:
         if plan.both or was_cheap or CHEAP.search(p):
-            out+="\n"+cheaper(trial,dt)
-        return out+"\n"+t("Это расчёт, текущую корзину не менял. Если подходит, напишите новое количество гостей или бюджет без «если».","Бұл тек есеп. Себет өзгерген жоқ.")
-    d.clear(); d.update(trial)
-    if EACH.search(p) and re.search("напит|айран|сусын",p):
-        return out+"\n"+drinks(d,dt,p,True,False,True)
+            out += "\n" + cheaper(trial, dt)
+        return (
+            out
+            + "\n"
+            + t(
+                "Это расчёт, текущую корзину не менял. Если подходит, напишите новое количество гостей или бюджет без «если».",
+                "Бұл тек есеп. Себет өзгерген жоқ.",
+            )
+        )
+    d.clear()
+    d.update(trial)
+    if EACH.search(p) and re.search("напит|айран|сусын", p):
+        return out + "\n" + drinks(d, dt, p, True, False, True)
     if plan.both or was_cheap or CHEAP.search(p):
-        return out+"\n"+cheaper(d,dt)
+        return t("Вариант 1. ", "1-нұсқа. ") + out + "\n" + cheaper(d, dt)
     if had_offer and not d.get("declined"):
-        d["offered"]=False
-        return b.checkout(d,"",dt,t,out+"\n",False,False,False)
-    return resume(d,dt,out)
+        d["offered"] = False
+        return b.checkout(d, "", dt, t, out + "\n", False, False, False)
+    return resume(d, dt, out)
+
 
 def budget_view(d, dt):
     t = language(d)
     out = summary(d, dt)
     if "budget" in d:
         left = d["budget"] - amount(d, d["cart"], dt)
-        out += "\n" + (t("Остаток бюджета: ", "Бюджет қалдығы: ") if left >= 0 else t("Сверх бюджета: ", "Бюджеттен артық: ")) + cash(abs(left))
+        out += (
+            "\n"
+            + (
+                t("Остаток бюджета: ", "Бюджет қалдығы: ")
+                if left >= 0
+                else t("Сверх бюджета: ", "Бюджеттен артық: ")
+            )
+            + cash(abs(left))
+        )
     return out
 
 
-def compound(d, p, dt):
+def execute_plan(d, plan, dt, hint=None):
+    """Only commit a validated basket. Checkout and payment require separate consent."""
     t = language(d)
-    if not (CHEAP.search(p) and re.search(r"возьми|выбираю|замени|берем|давай|ауыстыр", p) and re.search(r"добав|кос", p)):
-        return None
-    if re.search(r"не (?:возьми|выбирай|заменяй|добавляй)|если|минус|убери", p):
-        return None
-    option = d.get("cheap_option")
-    if not option or option["before"] != d["cart"] or any(d.get(k) != v for k,v in option["fields"].items()) or option["prices"] != prices({**d["cart"], **option["after"]}):
-        return t("Экономный вариант устарел. Запросите новый расчёт.", "Арзан нұсқаны қайта есептеу керек.")
-    m = re.search(r"(?:добавь|добавьте|кос) (?:еще )?(\d+|один|два|три|четыре|пять|бес|еки|уш|торт) (айран\w*)", p)
-    count = (int(m[1]) if m[1].isdigit() else {"один":1,"два":2,"три":3,"четыре":4,"пять":5,"бес":5,"еки":2,"уш":3,"торт":4}[m[1]]) if m else d.get("n") if EACH.search(p) and "айран" in p else None
-    pool = [k for k,x in items.items() if x["restaurant"] == b.names[d["r"]] and b.words(x["name"]) == "айран" and b.ok(x,d)]
-    if not count or len(pool)!=1:
-        return t("Уточните напиток и количество. Корзину не менял.", "Сусын мен санын нақтылаңыз. Себет өзгерген жоқ.")
-    new = dict(option["after"]); k = pool[0]; new[k] = new.get(k,0)+count
-    if not all(k in items and b.ok(items[k],d) and items[k]["restaurant"] == b.names[d["r"]] and 1<=n<=50 for k,n in new.items()) or amount(d,new,dt)>d.get("budget",10**9) or not b.slot(d["r"],dt+timedelta(minutes=60),d.get("mode","pickup")):
-        return t("Новый набор не проходит проверку бюджета или наличия. Корзина сохранена.", "Жаңа жиынтық шарттарға сай емес. Себет сақталды.")
-    d["cart"] = new; d.pop("cheap_option",None)
-    return resume(d,dt,t("Заменил набор и добавил напитки.\n", "Жиынтық ауыстырылды, сусын қосылды.\n")+budget_view(d,dt))
+    if isinstance(plan, str):
+        return {
+            "missing": t(
+                "Не вижу актуального второго варианта. Напишите «сравни варианты».",
+                "Екінші нұсқа сақталмаған. «Салыстыр» деп жазыңыз.",
+            ),
+            "quantity": t(
+                "Сколько напитков добавить? Корзину не менял.",
+                "Неше сусын қосайын? Себет өзгерген жоқ.",
+            ),
+            "drink": t(
+                "Уточните название и количество напитков из меню. Корзину не менял.",
+                "Мәзірдегі сусынның атауы мен санын нақтылаңыз. Себет өзгерген жоқ.",
+            ),
+            "clarify": t(
+                "Уточните вариант и количество напитков. Корзину не менял.",
+                "Нұсқаны және сусын санын нақтылаңыз. Себет өзгерген жоқ.",
+            ),
+        }[plan]
+    saved = d["cheap_option"]
+    trial = deepcopy(d)
+    trial["pending"] = deepcopy(saved)
+    # Reuse the same validation as a single 'yes', without checkout side effects.
+    if not valid_option(trial, saved, dt):
+        return t(
+            "Условия изменились. Корзина сохранена. Напишите «сравни варианты».",
+            "Шарттар өзгерді. Себет сақталды. «Салыстыр» деп жазыңыз.",
+        )
+    actions = plan.actions()
+    if (
+        isinstance(hint, dict)
+        and op.checked_actions(hint)
+        and hint["actions"] == actions
+    ):
+        actions = hint["actions"]
+    new = dict(saved["after"] if actions[0]["value"] == "economy" else saved["before"])
+    for act in actions[1:-1]:
+        k = act["item"]
+        if k not in op.catalog(d) or new.get(k, 0) + act["quantity"] > 50:
+            return t(
+                "Проверьте напиток и количество. Корзина сохранена.",
+                "Сусын мен санын тексеріңіз. Себет сақталды.",
+            )
+        new[k] = new.get(k, 0) + act["quantity"]
+    if len(new) > 15 or not all(
+        k in items
+        and b.ok(items[k], d)
+        and items[k]["restaurant"] == b.names[d["r"]]
+        and 1 <= v <= 50
+        for k, v in new.items()
+    ):
+        return t(
+            "Проверьте состав. Корзина сохранена.",
+            "Құрамын тексеріңіз. Себет сақталды.",
+        )
+    trial["cart"] = new
+    cost = amount(trial, new, dt)
+    receipt = budget_view(trial, dt)
+    if cost > trial.get("budget", 10**9):
+        return (
+            receipt
+            + "\n"
+            + t(
+                "Корзину не менял. Уменьшим количество напитков?",
+                "Себет өзгерген жоқ. Сусын санын азайтамыз ба?",
+            )
+        )
+    if plan.preview:
+        return (
+            receipt
+            + "\n"
+            + t(
+                "Это расчёт. Текущая корзина не изменилась.",
+                "Бұл тек есеп. Себет өзгерген жоқ.",
+            )
+        )
+    trial.pop("cheap_option", None)
+    result = resume(
+        trial,
+        dt,
+        t("Корзина обновлена.\n", "Себет жаңартылды.\n") + receipt,
+        preserve_offer=not plan.additions,
+    )
+    d.clear()
+    d.update(trial)
+    return result
 
 
 EDIT_VERB = r"(?:добавь|добавьте|добавить|убери|удали|убрать|удалить|минус|плюс|кос|косшы|поставь|измени)"
+
+
 def atom_edits(d, msg, dt):
-    p=b.words(msg)
-    t=language(d)
-    if re.search(r"\b(?:если|не добавляй|не убирай|не меняй|коспа|жок|не надо|или)\b",p) or "?" in msg and not re.search(r"сколько|канша|итог",p):
+    p = b.words(msg)
+    t = language(d)
+    if (
+        re.search(
+            r"\b(?:если|не добавляй|не убирай|не меняй|коспа|жок|не надо|или)\b", p
+        )
+        or "?" in msg
+        and not re.search(r"сколько|канша|итог", p)
+    ):
         return
     if EACH.search(p) or MORE.search(p) or CHEAP.search(p):
         return
-    command=re.match(rf"^(?:(?:да|ага|ок|конечно|пожалуйста) )?({EDIT_VERB}) (.+)$",p)
+    command = re.match(
+        rf"^(?:(?:да|ага|ок|конечно|пожалуйста) )?({EDIT_VERB}) (.+)$", p
+    )
     if not command:
         return
-    verb, body=command.groups()
+    verb, body = command.groups()
     # Strip a trailing read-only request, otherwise it becomes part of the dish name.
-    body=re.sub(r"\s+(?:и )?(?:посчитай|рассчитай|покажи) (?:мне )?(?:итог\w*(?: сумм\w*)?|общ\w* сумм\w*|корзин\w*|остаток бюджет\w*|сколько.*)$","",body)
-    body=re.sub(r"\s+(?:и )?(?:сколько (?:осталось|останется|будет|получится|всего).*)$","",body)
-    parts=re.split(rf"\s+и\s+(?=(?:{EDIT_VERB}|{cp.N})\b)",body)
-    complex_edit=len(parts)>1 or body!=command[2]
+    body = re.sub(
+        r"\s+(?:и )?(?:посчитай|рассчитай|покажи) (?:мне )?(?:итог\w*(?: сумм\w*)?|общ\w* сумм\w*|корзин\w*|остаток бюджет\w*|сколько.*)$",
+        "",
+        body,
+    )
+    body = re.sub(
+        r"\s+(?:и )?(?:сколько (?:осталось|останется|будет|получится|всего).*)$",
+        "",
+        body,
+    )
+    parts = re.split(rf"\s+и\s+(?=(?:{EDIT_VERB}|{cp.N})\b)", body)
+    complex_edit = len(parts) > 1 or body != command[2]
     if not complex_edit:
         return
-    trial=deepcopy(d)
-    trial.pop("pending",None)
+    trial = deepcopy(d)
+    trial.pop("pending", None)
     # Use the existing menu resolver and quantity validation for each explicit action.
     # All actions succeed together or the cart stays byte-for-byte unchanged.
     for part in parts:
-        m=re.match(rf"^({EDIT_VERB}) (.+)$",part)
-        if m: verb,part=m.groups()
-        alias={"косшы":"кос","добавьте":"добавь"} 
-        v=alias.get(verb,verb)
-        part=re.sub(r"\b(?:кока )?кол[ау]\b","кока кола",part)
-        part=re.sub(r"\b(?:воду|воды)\b","вода бонаква",part)
-        old=deepcopy(trial.get("cart",{}))
+        m = re.match(rf"^({EDIT_VERB}) (.+)$", part)
+        if m:
+            verb, part = m.groups()
+        alias = {"косшы": "кос", "добавьте": "добавь"}
+        v = alias.get(verb, verb)
+        part = re.sub(r"\b(?:кока )?кол[ау]\b", "кока кола", part)
+        part = re.sub(r"\b(?:воду|воды)\b", "вода бонаква", part)
+        old = deepcopy(trial.get("cart", {}))
         if not old:
-            return t("Не могу продолжить изменение пустой корзины. Исходная корзина сохранена.","Себет бос. Алдыңғы себет сақталды.")
+            return t(
+                "Не могу продолжить изменение пустой корзины. Исходная корзина сохранена.",
+                "Себет бос. Алдыңғы себет сақталды.",
+            )
+
         def reset():
-            keep={k:trial[k] for k in ("kk","last") if k in trial};trial.clear();trial.update(keep)
-        result=b.basket(trial,v+" "+part,dt,t,reset)
-        if result is None or trial.get("cart",{})==old:
-            return t("Не получилось выполнить все изменения. Корзина сохранена. Уточните позиции или количество.\n","Барлық өзгеріс орындалмады. Себет сақталды. Тағам мен санын нақтылаңыз.\n")+(result or "")
+            keep = {k: trial[k] for k in ("kk", "last") if k in trial}
+            trial.clear()
+            trial.update(keep)
+
+        result = b.basket(trial, v + " " + part, dt, t, reset)
+        if result is None or trial.get("cart", {}) == old:
+            return t(
+                "Не получилось выполнить все изменения. Корзина сохранена. Уточните позиции или количество.\n",
+                "Барлық өзгеріс орындалмады. Себет сақталды. Тағам мен санын нақтылаңыз.\n",
+            ) + (result or "")
     if not trial.get("cart"):
-        d.clear();d.update(trial)
-        return t("Корзина очищена. Что хотите заказать?","Себет бос. Не тапсырыс бересіз?")
-    if amount(trial,trial["cart"],dt)>trial.get("budget",10**9):
-        return t("Изменения выходят за бюджет. Корзина сохранена.","Өзгерістер бюджеттен артық. Себет сақталды.")
-    d.clear();d.update(trial);d.pop("cheap_option",None)
-    return resume(d,dt,t("Корзина обновлена.\n","Себет жаңартылды.\n")+budget_view(d,dt))
+        d.clear()
+        d.update(trial)
+        return t(
+            "Корзина очищена. Что хотите заказать?", "Себет бос. Не тапсырыс бересіз?"
+        )
+    if amount(trial, trial["cart"], dt) > trial.get("budget", 10**9):
+        return t(
+            "Изменения выходят за бюджет. Корзина сохранена.",
+            "Өзгерістер бюджеттен артық. Себет сақталды.",
+        )
+    d.clear()
+    d.update(trial)
+    d.pop("cheap_option", None)
+    return resume(
+        d, dt, t("Корзина обновлена.\n", "Себет жаңартылды.\n") + budget_view(d, dt)
+    )
 
 
 def route(d, msg, dt, hint=None):
@@ -480,44 +661,75 @@ def route(d, msg, dt, hint=None):
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
         d.pop("pending", None)
         return
+    plan = op.parse(d, msg)
+    if plan is not None:
+        return execute_plan(d, plan, dt, hint)
+    if isinstance(hint, dict):
+        hint = None
     # Read-only requests must not consume a pending offer.
-    if p in ("почему","а почему","неге") or re.search(r"\b(?:почему|неге)\b",p) and re.search(r"ресторан|вариант|выбрал|мейрамхана|нуска",p):
-        return b.restaurant_reason(d,t)
-    if re.search(r"\b(сколько|канша)\b",p) and re.search(r"остан|калд",p) and not re.search(r"добав|возьми|замен|убер|кос",p):
-        return budget_view(d,dt)
+    if (
+        p in ("почему", "а почему", "неге")
+        or re.search(r"\b(?:почему|неге)\b", p)
+        and re.search(r"ресторан|вариант|выбрал|мейрамхана|нуска", p)
+    ):
+        return b.restaurant_reason(d, t)
+    if (
+        re.search(r"\b(сколько|канша)\b", p)
+        and re.search(r"остан|калд", p)
+        and not re.search(r"добав|возьми|замен|убер|кос", p)
+    ):
+        return budget_view(d, dt)
 
-    if re.search(r"остаток бюджета|останется от бюджета|сколько осталось|бюджет калд", p) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
+    if re.search(
+        r"остаток бюджета|останется от бюджета|сколько осталось|бюджет калд", p
+    ) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
         return budget_view(d, dt)
-    if re.search(r"(?:покажи|посмотреть|открой|корсет) .*?(?:корзин|себет)", p) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
+    if re.search(
+        r"(?:покажи|посмотреть|открой|корсет) .*?(?:корзин|себет)", p
+    ) and not re.search(r"добав|убер|замен|возьми|кос|ауыстыр", p):
         return budget_view(d, dt)
-    if (cp.BOTH.search(p) or hint == "compare") and not re.search(r"добав|убер|замен|возьми|ауыстыр|кос",p):
-        plan=cp.parse(b.norm(msg), d)
+    if (cp.BOTH.search(p) or hint == "compare") and not re.search(
+        r"добав|убер|замен|возьми|ауыстыр|кос", p
+    ):
+        plan = cp.parse(b.norm(msg), d)
         if plan.guests is None and plan.budget is None and not plan.ambiguous:
-            trial=deepcopy(d)
-            trial.pop("pending",None); trial.pop("cheap_option",None)
-            alt=cheaper(trial,dt)
-            if trial.get("pending",{}).get("reason")=="cheap":
+            trial = deepcopy(d)
+            trial.pop("pending", None)
+            trial.pop("cheap_option", None)
+            alt = cheaper(trial, dt)
+            if trial.get("pending", {}).get("reason") == "cheap":
                 # Refresh the valid economic offer without touching the live basket.
-                d["pending"]=trial["pending"]
-                d["cheap_option"]=trial["cheap_option"]
-            return t("Текущий вариант:\n","Қазіргі нұсқа:\n")+budget_view(d,dt)+"\n\n"+t("Экономный вариант:\n","Үнемді нұсқа:\n")+alt
+                d["pending"] = trial["pending"]
+                d["cheap_option"] = trial["cheap_option"]
+            return (
+                t("Текущий вариант:\n", "Қазіргі нұсқа:\n")
+                + budget_view(d, dt)
+                + "\n\n"
+                + t("Экономный вариант:\n", "Үнемді нұсқа:\n")
+                + alt
+            )
     # Delegate informational questions without discarding alternatives.
-    if not re.search(r"\b(?:добавь|добавьте|убери|удали|возьми|замени|кос|ауыстыр)\b",p) and (
-        re.search(r"условия доставки|сколько стоит доставка|доставка сколько|доставка бесплатная|жеткизу канша|как (?:мне )?оплат|способ\w* оплаты|калай толе|сколько ждать|когда привез|когда достав|сколько стоит|состав|ингредиент|курам",p)
-        or re.fullmatch(r"(?:меню|мазир)(?: \d{1,3}){0,2}|история(?: заказов)?|мои заказы|тапсырыстарым|как оплатить",p)
+    if not re.search(
+        r"\b(?:добавь|добавьте|убери|удали|возьми|замени|кос|ауыстыр)\b", p
+    ) and (
+        re.search(
+            r"условия доставки|сколько стоит доставка|доставка сколько|доставка бесплатная|жеткизу канша|как (?:мне )?оплат|способ\w* оплаты|калай толе|сколько ждать|когда привез|когда достав|сколько стоит|состав|ингредиент|курам",
+            p,
+        )
+        or re.fullmatch(
+            r"(?:меню|мазир)(?: \d{1,3}){0,2}|история(?: заказов)?|мои заказы|тапсырыстарым|как оплатить",
+            p,
+        )
     ):
         return
-    combined = compound(d,p,dt)
-    if combined is not None:
-        return combined
     kind = b.answer_kind(b.norm(msg))
     was_cheap = d.get("pending", {}).get("reason") == "cheap"
     # Changes must be evaluated before a pending offer is consumed.
-    if not kind or kind=="no":
-        updated=adjust(d,p,dt,was_cheap,msg)
+    if not kind or kind == "no":
+        updated = adjust(d, p, dt, was_cheap, msg)
         if updated is not None:
             return updated
-    edit=atom_edits(d,msg,dt)
+    edit = atom_edits(d, msg, dt)
     if edit is not None:
         return edit
     if d.get("pending"):
@@ -547,12 +759,23 @@ def route(d, msg, dt, hint=None):
                     f"Сейчас предложено {delta} шт. Добавить столько?",
                     f"Ұсыныс — {delta} дана. Қосайық па?",
                 )
-        if d["pending"]["reason"]=="cheap" and "?" not in msg:
-            if re.fullmatch(r"(?:(?:да|ага|ок|хорошо|конечно) )?(?:беру|выбираю|возьми|давай|берем|замени|ауыстыр) (?:тот )?(?:дешевый|дешевле|экономный|бюджетный|арзан)(?: вариант| набор| нуска)?",p):
-                return accept(d,dt)
-            if re.fullmatch(r"(?:нет )?(?:оставь|выбираю|беру) (?:прежний|первый|обычный|старый|текущий)(?: вариант| набор)?",p):
-                d.pop("pending",None)
-                return resume(d,dt,t("Оставил прежний набор.","Алдыңғы жиынтық сақталды."),preserve_offer=True)
+        if d["pending"]["reason"] == "cheap" and "?" not in msg:
+            if re.fullmatch(
+                r"(?:(?:да|ага|ок|хорошо|конечно) )?(?:беру|выбираю|возьми|давай|берем|замени|ауыстыр) (?:тот )?(?:дешевый|дешевле|экономный|бюджетный|арзан)(?: вариант| набор| нуска)?",
+                p,
+            ):
+                return accept(d, dt)
+            if re.fullmatch(
+                r"(?:нет )?(?:оставь|выбираю|беру) (?:прежний|первый|обычный|старый|текущий)(?: вариант| набор)?",
+                p,
+            ):
+                d.pop("pending", None)
+                return resume(
+                    d,
+                    dt,
+                    t("Оставил прежний набор.", "Алдыңғы жиынтық сақталды."),
+                    preserve_offer=True,
+                )
         if kind == "yes" or p in (
             "замени",
             "выбираю",
@@ -577,7 +800,10 @@ def route(d, msg, dt, hint=None):
         ):
             d.pop("pending")
             return resume(
-                d, dt, t("Оставил прежний набор.", "Алдыңғы жиынтық сақталды."),preserve_offer=was_cheap
+                d,
+                dt,
+                t("Оставил прежний набор.", "Алдыңғы жиынтық сақталды."),
+                preserve_offer=was_cheap,
             )
         if (SHOW.search(p) or hint == "show") and not re.search(
             "добав|убер|кажд|кос|измен|верни|дешев|очист", p
@@ -591,7 +817,15 @@ def route(d, msg, dt, hint=None):
                 )
             )
         if hint == "why":
-            return b.restaurant_reason(d,t)
+            return b.restaurant_reason(d, t)
+        if not re.search(
+            r"добав|убер|измени|удали|самовывоз|достав|заново|отмен|кос|басынан|жеткиз|арзан|дешев|напит|айран|кажд|сусын|повтор|очист|без остр|ащы",
+            p,
+        ) and not CHEAP.search(p):
+            return t(
+                "Корзина сохранена. Принять предложенный вариант или оставить текущий?",
+                "Себет сақталды. Ұсынылған нұсқаны қабылдайсыз ба?",
+            )
         d.pop("pending", None)
     if re.search(
         r"\b(?:не добавляй|без напит|не надо|не хочу|не нужно|не меняй|не заменяй|коспа|жок|нет)\b",

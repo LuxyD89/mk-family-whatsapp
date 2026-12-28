@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 from bot import reply, now, names
-import service, sys, intent_ai, bot, dialogue
+import service, sys, intent_ai, bot, dialogue, order_plan
 from copy import deepcopy
 
 base = Path(__file__).resolve().parent
@@ -164,14 +164,14 @@ def conversation(c, sid, d, msg, dt):
 
 @app.get("/health/ai")
 def ai_health():
-    day=now().date().isoformat()
-    cap=intent_ai.limit()
-    used=None
+    day = now().date().isoformat()
+    cap = intent_ai.limit()
+    used = None
     try:
-        with closing(connect()) as c,c:
+        with closing(connect()) as c, c:
             scope(c)
-            row=sql(c,"SELECT used FROM ai_usage WHERE day=?",(day,)).fetchone()
-            used=int(row[0]) if row else 0
+            row = sql(c, "SELECT used FROM ai_usage WHERE day=?", (day,)).fetchone()
+            used = int(row[0]) if row else 0
     except Exception:
         pass
     return {
@@ -182,57 +182,93 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "4.7",
+        "version": "4.8",
         "daily_limit": cap,
         "daily_used": used,
-        "daily_remaining": max(0,cap-used) if used is not None else None,
+        "daily_remaining": max(0, cap - used) if used is not None else None,
         "quota_day": day,
         "last_skip": intent_ai.last_skip,
-        "cooldown_seconds": max(0, int(intent_ai.cooldown_until-time.monotonic())),
-        "model": (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b") if intent_ai.provider()=="groq" else (os.getenv("OPENAI_MODEL") or "gpt-6-luna"),
+        "last_plan": intent_ai.last_plan,
+        "cooldown_seconds": max(0, int(intent_ai.cooldown_until - time.monotonic())),
+        "model": (
+            (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b")
+            if intent_ai.provider() == "groq"
+            else (os.getenv("OPENAI_MODEL") or "gpt-6-luna")
+        ),
     }
 
 
 def prepare_hint(sid, mid, text):
-    cap=intent_ai.limit()
+    cap = intent_ai.limit()
+
     def skip(reason):
-        intent_ai.last_skip=reason
+        intent_ai.last_skip = reason
         return None
+
     if not cap:
         return skip("disabled_or_missing_key")
-    if time.monotonic()<intent_ai.cooldown_until:
+    if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
     if not (intent_ai.eligible(text) or intent_ai.follow_eligible(text)):
         return skip("local_or_sensitive")
     try:
-        with closing(connect()) as c,c:
+        with closing(connect()) as c, c:
             scope(c)
-            if mid and sql(c,"SELECT 1 FROM seen WHERE mid=?",(mid,)).fetchone():
+            if mid and sql(c, "SELECT 1 FROM seen WHERE mid=?", (mid,)).fetchone():
                 return skip("duplicate")
-            snapshot=sql(c,"SELECT data,stamp FROM chats WHERE sid=?",(sid,)).fetchone()
-            state=json.loads(snapshot[0]) if snapshot else {}
+            snapshot = sql(
+                c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)
+            ).fetchone()
+            state = json.loads(snapshot[0]) if snapshot else {}
             if state.get("blocked") or dialogue.RISK.search(words(text)):
                 return skip("operator_review")
-            stage=None
+            stage = None
             if state.get("cart"):
-                stage=state.get("step","edit")
+                stage = state.get("step", "edit")
                 if not intent_ai.follow_eligible(text):
                     return skip("local_or_sensitive")
-                if stage not in {"edit","offer","mode","zone","fee","limit","time","payment","confirm","address"}:
+                if stage not in {
+                    "edit",
+                    "offer",
+                    "mode",
+                    "zone",
+                    "fee",
+                    "limit",
+                    "time",
+                    "payment",
+                    "confirm",
+                    "address",
+                }:
                     return skip("unknown_stage")
                 # At sensitive checkout steps only clear informational questions
                 # that name an order-related topic may reach the model.
-                if stage in {"address","payment"} and not re.search(r"дешев|эконом|расход|бюджет|корзин|себет|арзан|сравни|сумм|вариант",words(text)):
+                if stage in {"address", "payment"} and not re.search(
+                    r"дешев|эконом|расход|бюджет|корзин|себет|арзан|сравни|сумм|вариант",
+                    words(text),
+                ):
                     return skip("sensitive_stage")
             elif not intent_ai.eligible(text):
                 return skip("local_or_sensitive")
-            reserved=sql(c,"INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",(now().date().isoformat(),cap)).fetchone()
+            context = intent_ai.safe_context(state) if stage else None
+            if (
+                stage
+                and state.get("cheap_option")
+                and order_plan.relevant(words(text))
+                and intent_ai.provider() == "groq"
+            ):
+                with service.catalog(c):
+                    context["drinks"] = order_plan.catalog(state)
+            reserved = sql(
+                c,
+                "INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",
+                (now().date().isoformat(), cap),
+            ).fetchone()
             if not reserved:
                 return skip("daily_limit")
-        intent_ai.last_skip="none"
-        return snapshot,intent_ai.infer(text,stage,intent_ai.safe_context(state) if stage else None)
+        intent_ai.last_skip = "none"
+        return snapshot, intent_ai.infer(text, stage, context)
     except Exception as exc:
-        print("MK_AI skipped",type(exc).__name__,flush=True)
+        print("MK_AI skipped", type(exc).__name__, flush=True)
         return skip("internal_error")
 
 
@@ -406,10 +442,28 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
             action = None
             if hint and hint[0] == row and hint[1]:
                 if d.get("cart"):
-                    action = hint[1].get("intent")
+                    if "actions" in hint[1]:
+                        local = order_plan.parse(d, msg)
+                        if (
+                            isinstance(local, order_plan.Plan)
+                            and local.actions() == hint[1]["actions"]
+                        ):
+                            action = hint[1]
+                            intent_ai.last_plan = "matched_local"
+                        else:
+                            intent_ai.last_plan = "evidence_mismatch"
+                    else:
+                        action = hint[1].get("intent")
                 else:
                     msg = intent_ai.enrich(msg, d, hint[1])
-            answer = with_history(c, sid, d, msg[:600], now(), action)
+            if hint and hint[0] != row and hint[1] and "actions" in hint[1]:
+                intent_ai.last_plan = "stale_context"
+                answer = dialogue.language(d)(
+                    "Корзина уже изменилась. Проверьте её и повторите запрос.",
+                    "Себет өзгерді. Тексеріп, сұрауыңызды қайталаңыз.",
+                )
+            else:
+                answer = with_history(c, sid, d, msg[:600], now(), action)
             if locale is not None:
                 locale["lang"] = "kk" if d.get("kk") else "ru"
         event = d.pop("event", None)
@@ -472,7 +526,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 @app.get("/")
 def home():
     return FileResponse(
-        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.7"}
+        base / "chat.html", headers={"Cache-Control": "no-store", "X-MK-Version": "4.8"}
     )
 
 
