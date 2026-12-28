@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.3.2",
+        "version": "5.3.3",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -219,6 +219,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if bot.invalid_guests(text):
+        return skip("invalid_guests")
     if groups.local(words(text)):
         return skip("local_preferences")
     if bot.asks_cost(words(text)):
@@ -304,6 +306,16 @@ def prepare_hint(sid, mid, text):
 
 def with_history(c, sid, d, msg, dt, action=None):
     p = words(msg)
+    if (
+        not d.get("blocked")
+        and not dialogue.RISK.search(p)
+        and (
+            bot.invalid_guests(msg)
+            or (d.get("step") == "ask" or d.get("party_size_pending"))
+            and re.fullmatch(r"[-−]?\d+[.,/]\d+", msg.strip())
+        )
+    ):
+        return bot.count_prompt(d.get("kk"))
     if (
         d.get("blocked")
         and p in ("продолжить", "жалгастыру", "продолжить заказ")
@@ -632,7 +644,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.2"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.3"},
     )
 
 

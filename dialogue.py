@@ -291,6 +291,15 @@ def adjust(d, p, dt, was_cheap, raw=None):
             "Адам саны қанша болады? Себет өзгерген жоқ.",
         )
     guests, limit = plan.guests, plan.budget
+    if guests is None and re.fullmatch(
+        r"\d{1,2} (?:гостей|гостя|гость|человек[а]?|адам|чел)", p
+    ):
+        guests = int(p.split()[0])
+    if guests is not None and guests < 1 and d.get("n"):
+        return t(
+            f"Сейчас в заказе гостей — {d['n']}. Сколько человек останется? Укажите от 1 до 50. Корзину не менял.",
+            f"Қазір адам саны — {d['n']}. Неше адам қалады? 1–50 аралығында жазыңыз. Себет өзгерген жоқ.",
+        )
     if guests is None and limit is None:
         return
     if re.search(
@@ -814,6 +823,28 @@ def route(d, msg, dt, hint=None):
     if any(k not in items or not items[k].get("available", True) for k in d["cart"]):
         d.pop("pending", None)
         return
+    if d.get("step") == "limit":
+        if re.fullmatch(
+            r"(?:(?:да|ия|иа|давай|давайте) )?(?:увеличить|увеличь|увеличим|увеличьте|повысить|поднять|подними|арттыр|арттыру|кобейт|кобейту)(?: бюджет)?",
+            p,
+        ):
+            return t(
+                f"Сейчас бюджет {cash(d['budget'])}. На выбранные блюда нужно {cash(total(d['cart']))}. Какой новый бюджет на всех?",
+                f"Қазіргі бюджет {cash(d['budget'])}. Тағамдарға {cash(total(d['cart']))} керек. Жаңа бюджет қанша?",
+            )
+        m = re.fullmatch(
+            r"(?:(?:увеличить|увеличь|увеличим|увеличьте|повысить|подними|поднять) )?(?:бюджет )?(?:до )?(\d{1,8}(?: [0-9]{3})?)(?: ?(тыс\w*|мын|к|k))?(?: ?(?:тенге|тг|₸))?",
+            b.norm(msg),
+        )
+        if m:
+            value = int(m[1].replace(" ", "")) * (1000 if m[2] else 1)
+            if not 1 <= value <= 100_000_000:
+                return t("Уточните бюджет в тенге.", "Бюджетті теңгемен жазыңыз.")
+            return b.reply(
+                d,
+                f"бюджет {value}" if not d.get("kk") else f"бюджетимиз {value} тенге",
+                dt,
+            )
     resized = resize_choice(d, msg, dt, t)
     if resized is not None:
         return resized

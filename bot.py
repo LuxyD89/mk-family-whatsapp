@@ -2214,3 +2214,29 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         + "\nПодтвердить демо-заказ? «Да» — отправить, «нет» — изменить. Денег не спишем.",
         summary + "\nСынақ тапсырысын растайсыз ба? «Иә», «жоқ» немесе «басынан».",
     )
+
+
+def invalid_guests(text):
+    """Check numeric group sizes before punctuation is lost or long digits resemble a card."""
+    raw = norm(text)
+    unit = r"(?:гост(?:я|ей|ь|и)\w*|человек\w*|чел|адам\w*|киси\w*)"
+    number = r"[-−]?\d+(?:[.,/]\d+)?"
+    patterns = [
+        rf"(?<![\w.,/−-])({number})\s*{unit}\b",
+        rf"\b(?:нас|биз|бизге|человек|гостей)\s+(?:теперь |будет |стало )?({number})(?![.,/]\d|\d|\s*(?:тыс|мын|тенге|тг|₸|[кk]\b|мин|руб|:))",
+        rf"^(?:на|для)\s+({number})$",
+    ]
+    for pattern in patterns:
+        for match in re.finditer(pattern, raw):
+            token = match[1]
+            if not token.isdecimal() or not 1 <= int(token) <= 50:
+                return True
+    return False
+
+
+def count_prompt(kk):
+    return (
+        "Адам санын 1-ден 50-ге дейінгі бүтін санмен жазыңыз. Себет өзгерген жоқ."
+        if kk
+        else "Укажите целое число гостей от 1 до 50. Корзину не менял."
+    )
