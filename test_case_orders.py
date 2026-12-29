@@ -130,8 +130,9 @@ def test_out_of_stock(chat):
     with sqlite3.connect(app.db) as db:
         db.execute("insert into prices values ('MK084',990,0)")
     a = chat(LOW)
-    assert "Онигири с курицей WP" not in a and "MK084" not in chat.state()["cart"]
-    assert bot.cash(bot.total(chat.state()["cart"])) in a
+    assert not chat.state().get("cart")
+    assert "Онигири с курицей WP" not in a and "MK084" not in chat.state()["quote_cart"]
+    assert bot.cash(bot.total(chat.state()["quote_cart"])) in a
 
 
 def test_whatsapp(chat, monkeypatch):

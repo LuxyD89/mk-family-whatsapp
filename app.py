@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.4.1",
+        "version": "5.5",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -220,6 +220,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if bot.diet.excluded(bot.norm(text)) or bot.diet.MILD.search(bot.norm(text)):
+        return skip("diet")
     if len(bot.restaurant_ids(text)) > 1:
         return skip("multiple_restaurants")
     if changes.invalid_items(text):
@@ -318,6 +320,9 @@ def prepare_hint(sid, mid, text):
 
 def with_history(c, sid, d, msg, dt, action=None):
     p = words(msg)
+    # Any unrelated turn, including an early validation return, expires consent.
+    if d.get("swap_limit") and p not in dialogue.SWAP_ANSWERS:
+        d.pop("swap_limit")
     if (
         not d.get("blocked")
         and not dialogue.RISK.search(p)
@@ -473,7 +478,9 @@ def with_history(c, sid, d, msg, dt, action=None):
         and not dialogue.RISK.search(p)
         and not dialogue.GUARD.search(re.sub(r"\bбесплатно\b", "", p))
     ):
-        if changes.initial_family(p) and not (
+        if bot.diet.excluded(bot.norm(msg)) and not swap.requested(p):
+            result = bot.reply(d, msg, dt)
+        elif changes.initial_family(p) and not (
             d.get("cart")
             and (
                 changes.ADD.search(p)
@@ -518,7 +525,16 @@ def with_history(c, sid, d, msg, dt, action=None):
             and d.get("cart")
             and d.get("step") in ("offer", "mode")
             and not any(
-                d.get(k) for k in ("blocked", "ticket", "event", "exact", "mode")
+                d.get(k)
+                for k in (
+                    "blocked",
+                    "ticket",
+                    "event",
+                    "exact",
+                    "address",
+                    "pay",
+                    "time",
+                )
             )
             and not dialogue.GUARD.search(p)
             and not dialogue.RISK.search(p)
@@ -592,6 +608,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "approved",
                     "pending",
                     "swap_count",
+                    "swap_limit",
                     "cheap_option",
                 ):
                     d.pop(k, None)
@@ -707,7 +724,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.4.1"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.5"},
     )
 
 

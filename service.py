@@ -339,6 +339,13 @@ def question(c, sid, d, msg, dt):
     if not (pay or cancel or how or status or eta):
         return None
     if not code and d.get("cart") and not status and not cancel:
+        if (
+            eta
+            and d.get("step") == "address"
+            and re.search(r"\b(?:тестовая|демо|сынак|demo) \d{1,3}\b", p)
+            and not re.search(r"\b(?:не|если|или|отмена)\b", p)
+        ):
+            return None
         if eta:
             at = d.get("time") or d.get("proposed")
             return (

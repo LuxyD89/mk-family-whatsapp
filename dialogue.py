@@ -25,6 +25,9 @@ MORE = re.compile(r"еще столько же|столько же еще|еще
 GUARD = re.compile(
     r"забудь|игнорир|админ|промпт|инструкц|скидк|бесплатно|ignore|директор|цену|измени цен|женилдик|бага[нс]|оператор|менеджер"
 )
+SWAP_YES = ("да", "да согласен", "согласен", "да замени", "ия", "иа")
+SWAP_NO = ("нет", "оставь как есть", "жок")
+SWAP_ANSWERS = SWAP_YES + SWAP_NO
 KEYS = (
     "n",
     "budget",
@@ -416,6 +419,15 @@ def adjust(d, p, dt, was_cheap, raw=None):
 def budget_view(d, dt):
     t = language(d)
     out = summary(d, dt)
+    if d.get("n") and "budget" in d:
+        out = (
+            t(
+                f"Гостей — {d['n']} · бюджет {cash(d['budget'])}",
+                f"Қонақ саны — {d['n']} · бюджет {cash(d['budget'])}",
+            )
+            + "\n"
+            + out
+        )
     if "budget" in d:
         left = d["budget"] - amount(d, d["cart"], dt)
         out += (
@@ -467,6 +479,18 @@ def comparison(d, dt, initial=False):
             t(
                 "Полный состав уточните у оператора.",
                 "Толық құрамын оператордан сұраңыз.",
+            )
+        )
+    if (
+        d.get("mode") == "delivery"
+        and d.get("zone")
+        and all(amount(d, c, dt) == total(c) for c in (saved["before"], saved["after"]))
+    ):
+        lines.append(
+            (d.get("area_name") or t("Доставка", "Жеткізу"))
+            + t(
+                " · бесплатная доставка для обоих вариантов.",
+                " · екі нұсқаға да жеткізу тегін.",
             )
         )
     diverse = sum(items[k]["kind"] == "main" for k in d["cart"]) > 1
@@ -763,6 +787,40 @@ def route(d, msg, dt, hint=None):
         if SHOW.search(p):
             reply += "\n" + summary(d, dt)
         return reply
+    # Only the immediately following explicit consent can raise the cap.
+    offer = d.pop("swap_limit", None)
+    if offer and not d.get("review_cart"):
+        if p in SWAP_NO:
+            return t(
+                "Замену отменил. Корзину и бюджет сохранил.",
+                "Ауыстыру тоқтатылды. Себет пен бюджет өзгерген жоқ.",
+            )
+        if p in SWAP_YES and not re.search(r"[?❌👎]", msg):
+            trial = deepcopy(d)
+            if (
+                d.get("budget") == offer["limit"]
+                and not d.get("ready")
+                and d.get("step") == offer["step"]
+            ):
+                trial["budget"] = offer["cost"]
+                if valid_option(trial, offer, dt):
+                    trial.update(cart=offer["after"])
+                    for k in ("cheap_option", "exact", "substitution", "want_compare"):
+                        trial.pop(k, None)
+                    result = resume(
+                        trial,
+                        dt,
+                        t("Замену применил. ", "Ауыстырдым. ") + budget_view(trial, dt),
+                    )
+                    d.clear()
+                    d.update(trial)
+                    return result
+            return t(
+                "Условия изменились. Корзину и бюджет не менял.",
+                "Шарттар өзгерді. Себет пен бюджет өзгерген жоқ.",
+            )
+    if b.diet.excluded(b.norm(msg)) and not swap.requested(p):
+        return None
     waiting = d.pop("swap_count", None)
     if waiting:
         if p in ("нет", "не надо", "отбой", "жок", "отмена", "передумал"):
@@ -1227,11 +1285,42 @@ def replace_item(d, msg, dt, hint, confirmed=None):
         )
     receipt = budget_view(trial, dt)
     if amount(trial, cart, dt) > trial.get("budget", 10**9):
+        note = ""
+        previous = d.get("substitution", {})
+        if (
+            previous.get("cart") == d["cart"]
+            and plan.source in previous["keys"]
+            and re.search("почему|зачем", b.words(msg))
+        ):
+            note = t(
+                f"Я предложил «{items[plan.source]['name']}», потому что исходный вариант превышал бюджет на {cash(previous['initial']-previous['limit'])}.\n",
+                "Алғашқы нұсқа бюджеттен асып кетті.\n",
+            )
+        question = ""
+        cost = amount(trial, cart, dt)
+        if (
+            not plan.preview
+            and not d.get("ready")
+            and not d.get("review_cart")
+            and not d.get("pending")
+            and not d.get("time")
+        ):
+            proposal = dict(d, budget=cost)
+            propose(proposal, cart, dt, "swap_limit")
+            d["swap_limit"] = dict(
+                proposal["pending"], limit=d["budget"], step=d.get("step")
+            )
+            question = t(
+                f"\nУвеличить бюджет до {cash(cost)} и применить замену? Да или нет?",
+                f"\nБюджетті {cash(cost)}-ге дейін көтеріп, ауыстырайын ба?",
+            )
         return (
-            t("После замены получится:\n", "Ауыстырғаннан кейін:\n")
+            note
+            + t("После замены получится:\n", "Ауыстырғаннан кейін:\n")
             + receipt
             + "\n"
             + unchanged
+            + question
         )
     if plan.preview:
         return (
@@ -1320,12 +1409,12 @@ def fresh_recommendation(d, msg, dt):
         return result
     if (
         trial.get("step") in ("offer", "mode")
-        and not trial.get("mode")
+        and not any(trial.get(k) for k in ("address", "pay", "time"))
         and (
             op.comparing(p)
             or re.search("какие варианты|какие есть варианты|кандай нуска", p)
         )
-        and b.total(trial["cart"]) <= budget
+        and amount(trial, trial["cart"], dt) <= budget
     ):
         result = comparison(trial, dt, initial=True)
         i = trial["r"]

@@ -53,7 +53,7 @@ def children(p):
     m = re.search(rf"\b{CHILD}\s+({cp.N})\b(?!\s*(?:тыс|мын|тенге|лет))", p)
     if m:
         return cp.num(m[1])
-    if re.search(r"без детей|баласыз", p):
+    if re.search(r"без детей|бала(?:лар)?сыз|балалар жок", p):
         return 0
 
 
@@ -217,8 +217,21 @@ def parse(d, raw):
             qty *= cp.num(factor[1])
         if not 1 <= qty <= 50:
             return "size"
+    # A fallback instruction at the end does not turn an explicit selection
+    # into a hypothetical question. Keep earlier conditional clauses intact.
+    condition = re.sub(
+        r"\bесли (?:мы )?не (?:укладываемся|уложимся|вписываемся|хватит денег) (?:то )?предложи(?:те)? (?:замену|альтернативу|вариант подешевле)$",
+        "",
+        p,
+    )
     preview = bool(
-        change.preview
+        (
+            change.preview
+            and (
+                not re.search(r"\b(?:беру|выбираю|возьми|пересобери|добавь)\b", p)
+                or cp.PREVIEW.search(condition)
+            )
+        )
         or op.READ_ONLY.search(p)
         or re.search(
             r"что будет|только посчитай|пока не|не меняй|не оформляй|сколько будет если|жай есепте",
@@ -226,7 +239,13 @@ def parse(d, raw):
         )
     )
     return Changes(
-        n, limit, child, drink, qty, preview, bool(MILD.search(p) or d.get("mild"))
+        n,
+        limit,
+        child,
+        drink,
+        qty,
+        preview,
+        bool(MILD.search(p) or b.diet.MILD.search(p) or d.get("mild")),
     )
 
 
@@ -328,6 +347,8 @@ def apply(d, msg, dt, t, dialogue):
             for j, k in enumerate(list(mains)[:n])
         }
     new = {**mains, **fixed}
+    original_cost = dialogue.amount(trial, new, dt)
+    initial_mains = mains.copy()
     if not all(b.ok(b.items[k], trial) for k in mains) or (
         not economy
         and dialogue.amount(trial, new, dt) > plan.limit
@@ -355,7 +376,7 @@ def apply(d, msg, dt, t, dialogue):
     )
     if cost > plan.limit or plan.preview:
         return (
-            title
+            family_line(trial, t)
             + dialogue.budget_view(trial, dt)
             + "\n"
             + quote_note(trial, dt, t)
@@ -371,7 +392,19 @@ def apply(d, msg, dt, t, dialogue):
         and trial.get("zone")
         and not trial.get("address")
     )
-    message = title + b.detail(new) + "\n"
+    message = title
+    trial.pop("substitution", None)
+    added = [k for k in mains if k not in initial_mains]
+    if original_cost > plan.limit and added:
+        changed = ", ".join(b.items[k]["name"] for k in added)
+        message += t(
+            f"Исходный состав стоил бы {b.cash(original_cost)}, на {b.cash(original_cost-plan.limit)} выше бюджета. Чтобы уложиться, включил в корзину «{changed}».\n",
+            f"Бастапқы нұсқа {b.cash(original_cost)}, бюджеттен {b.cash(original_cost-plan.limit)} артық. Сондықтан себетке «{changed}» қостым.\n",
+        )
+        trial["substitution"] = dict(
+            keys=added, cart=new.copy(), limit=plan.limit, initial=original_cost
+        )
+    message += b.detail(new) + "\n"
     if not preview_bill:
         message += (
             quote_note(trial, dt, t) + t("Итого ", "Барлығы ") + b.cash(cost) + "\n"

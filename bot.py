@@ -2,6 +2,7 @@
 
 from menu import items as raw_items, restaurants, delivery, left, quote, proteins
 import re
+import diet
 from collections import Counter
 from rapidfuzz.distance import DamerauLevenshtein
 from datetime import datetime, timedelta
@@ -696,6 +697,8 @@ def basket(d, s, dt, t, reset):
         "добавь ее",
     ) and d.get("offer"):
         return None
+    if diet.excluded(s):
+        return None
     if not m or re.search(
         r"\b(аллерг\w*|без|не|скидк\w*|бесплатно|оператор|веган|глютен\w*)\b", p
     ):
@@ -755,6 +758,32 @@ def basket(d, s, dt, t, reset):
         ranked = [(score(k), k) for k in pool]
         best = min([v for v, k in ranked] + [99])
         keys = [k for v, k in ranked if v == best and v < 99]
+    if not keys and not remove and not target.isdigit() and target and not absolute:
+        options = [
+            x
+            for x in candidates(d["r"], d)
+            if x["id"] not in cart and x["price_kzt"] > 0
+        ]
+        options.sort(key=lambda x: x["price_kzt"])
+        left = d.get("budget", 10**9) - total(cart)
+        option = next(
+            (x for x in options if x["price_kzt"] * (count or 1) <= left), None
+        )
+        answer = t(
+            "В меню этого ресторана такую позицию не нашёл. Корзину не менял.",
+            "Бұл мейрамхананың мәзірінен мұндай тағам табылмады. Себет өзгерген жоқ.",
+        )
+        if option:
+            answer += (
+                t(" Можно выбрать ", " Мына тағамды таңдауға болады — ")
+                + option["name"]
+                + " · "
+                + cash(option["price_kzt"])
+                + t(" за порцию.", " бір порцияға.")
+            )
+        else:
+            answer += t(" Показать меню?", " Мәзірді көрсетейін бе?")
+        return answer
     if len(keys) != 1:
         return t(
             "Уточните название или номер позиции из корзины. ",
@@ -826,7 +855,7 @@ def language(text, previous=False):
     if re.search(r"^(?:ответь |пиши |давай )?(?:казакша|на казахском)$", p):
         return True
     ru = r"замени|поменяй|беру|берем|первый|второй|выбираю|сравни|привет|здравств\w*|добрый|хочу|хотим|брат|нас|на|двоих|троих|что|как|какой|сколько|почему|ты|мне|можно|заказ\w*|поесть|человек\w*|без|остр\w*|корзин\w*|карзин\w*|верни|вернуть|покажи|добав\w*|убер\w*|достав\w*|самовывоз|город\w*|да|нет|подходит|конечно|п[ао]д?тверж\w*|налич\w*|меню|спасибо|заново|отмена|сколько|помощь|цена|стоит|оплат\w*|состав|история|мои|отмени|хватит|реально|денег|не|напиток|согласен|хорошо|бесплатно|пожалуйста|оператор"
-    kz = r"ауыстыр\w*|орнына|биринши\w*|екинши\w*|нуска\w*|салыстыр\w*|маган|биз\w*|керек|адам\w*|тамак\w*|канша\w*|уйге|аламын|ащы\w*|салем\w*|катты|калай|рахмет|жеткиз\w*|кала\w*|растаймын|кайтадан|болсын|жок|ия|иа|жарайды|макул|себет\w*|тапсырыс\w*|тауык\w*|еки|уш|сусын\w*|алгым|жегим|озим|неге|кайтар\w*|толе\w*|басынан|мен|бар|ма|ме|емес|аласыз|болмасын|бер(?!у\b|ем\b)\w*|кос|барлыгы|сурак|колма|кол|комек|куйи|тестик|сынак|андай|кандай|мын|татти|палау|калама|болад\w*|картамен"
+    kz = r"жеме\w*|балык\w*|тауыксыз|сиыр|балалар\w*|тегин|акша\w*|жетед\w*|жумы\w*|бериниз|усын\w*|кандай|тағам\w*|тагам\w*|неше|келеди|салеметсиз|ауыстыр\w*|орнына|биринши\w*|екинши\w*|нуска\w*|салыстыр\w*|маган|биз\w*|керек|адам\w*|тамак\w*|канша\w*|уйге|аламын|ащы\w*|салем\w*|катты|калай|рахмет|жеткиз\w*|кала\w*|растаймын|кайтадан|болсын|жок|ия|иа|жарайды|макул|себет\w*|тапсырыс\w*|тауык\w*|еки|уш|сусын\w*|алгым|жегим|озим|неге|кайтар\w*|толе\w*|басынан|мен|бар|ма|ме|емес|аласыз|болмасын|бер(?!у\b|ем\b)\w*|кос|барлыгы|сурак|колма|кол|комек|куйи|тестик|сынак|андай|кандай|мын|татти|палау|калама|болад\w*|картамен"
     score = sum(1 for w in p.split() if re.fullmatch(kz, w)) - sum(
         1 for w in p.split() if re.fullmatch(ru, w)
     )
@@ -1046,6 +1075,7 @@ def minimum_offer(d, t):
     price = cash(dish["price_kzt"])
     d["step"] = "limit"
     d["minimum_quote"] = amount
+    d["quote_cart"] = d.pop("cart")
     d.pop("approved", None)
     intro = t(
         f"На {cash(limit)} накормить {group} не получится.",
@@ -1064,6 +1094,114 @@ def minimum_offer(d, t):
         f"\n{n} × {price} = {cash(amount)} (жеткізусіз). {cash(amount-limit)} жетпейді."
         f"\nБюджетті {cash(amount)}-ге дейін арттырайық па?",
     )
+
+
+def pending_minimum(d, text, dt):
+    """A price suggestion is not a cart. Accept only explicit, current consent."""
+    p = words(text)
+    kk = language(text, d.get("kk", False))
+
+    def t(ru, kz):
+        return kz if kk else ru
+
+    quoted = d["quote_cart"]
+    if p in ("нет", "жок", "не надо", "нет спасибо"):
+        keep = {k: d[k] for k in ("last", "kk") if k in d}
+        d.clear()
+        d.update(keep)
+        return t(
+            "Хорошо, корзина пуста. Можно указать другой бюджет.",
+            "Жақсы, себет бос. Басқа бюджет ұсына аласыз.",
+        )
+    if re.fullmatch(
+        r"(?:(?:да|ия|иа|давай|давайте) )?(?:увеличить|увеличь|увеличим|увеличьте|повысить|поднять|подними|арттыр|арттыру|кобейт|кобейту)(?: бюджет)?",
+        p,
+    ):
+        return t(
+            f"Сейчас бюджет {cash(d['budget'])}. Какой новый бюджет на всех?",
+            f"Қазіргі бюджет {cash(d['budget'])}. Жаңа бюджет қанша?",
+        )
+    m = re.fullmatch(
+        r"(?:(?:увеличить|увеличь|увеличим|увеличьте|подними|поднять|бюджет) )?(?:бюджет )?(?:до )?(\d{1,8}(?: \d{3})?)(?: ?(тыс\w*|мын|к|k))?(?: ?(?:тенге|тг|₸))?",
+        norm(text),
+    )
+    if m:
+        value = int(m[1].replace(" ", "")) * (1000 if m[2] else 1)
+        if not 1 <= value <= 100_000_000:
+            return t("Уточните бюджет в тенге.", "Бюджетті теңгемен жазыңыз.")
+        d.pop("quote_cart")
+        d.pop("minimum_quote", None)
+        return reply(
+            d, f"бюджет {value} тенге" if not kk else f"бюджетіміз {value} теңге", dt
+        )
+    accept = p in (
+        "да",
+        "давай",
+        "согласен",
+        "да согласен",
+        "ия",
+        "иа",
+        "келисемин",
+    ) and not re.search(r"[?❌👎]", text)
+    display = re.search(
+        r"корзин|себет|реально можно|что можно|покажи|оформ|подтвер|самовывоз|доставка|итого",
+        p,
+    )
+    if (
+        accept
+        or (
+            display
+            and not re.search(r"бюджет|нас |без |аллер|новый заказ|биз |не ем", p)
+        )
+        or p in ("да", "ия", "иа")
+    ):
+        if any(k not in items or not ok(items[k], d) for k in quoted) or not slot(
+            d["r"], dt + timedelta(minutes=60), d.get("mode", "pickup")
+        ):
+            d.pop("quote_cart")
+            d.pop("minimum_quote", None)
+            d["step"] = "budget"
+            return t(
+                "Вариант больше недоступен. Корзина пуста. Укажите новый бюджет.",
+                "Бұл нұсқа қолжетімсіз. Себет бос. Бюджетті жазыңыз.",
+            )
+        amount = total(quoted)
+        if amount <= d["budget"]:
+            d.pop("quote_cart")
+            d.pop("minimum_quote", None)
+            return reply(
+                d,
+                (
+                    f"бюджет {d['budget']}"
+                    if not kk
+                    else f"бюджетіміз {d['budget']} теңге"
+                ),
+                dt,
+            )
+        changed = amount != d["minimum_quote"]
+        d["cart"] = d.pop("quote_cart")
+        if not accept or changed:
+            return (
+                t("Цена изменилась. ", "Баға өзгерді. ") if changed else ""
+            ) + minimum_offer(d, t)
+        d.pop("minimum_quote", None)
+        d.update(budget=amount, offered=True, step="mode")
+        return checkout(
+            d,
+            "",
+            dt,
+            t,
+            t(
+                f"Бюджет увеличен до {cash(amount)}.\n",
+                f"Жаңа бюджет — {cash(amount)}.\n",
+            )
+            + detail(d["cart"])
+            + "\n",
+            False,
+            False,
+            False,
+        )
+    return None
 
 
 def reply(d, text, dt=None):
@@ -1096,6 +1234,7 @@ def reply(d, text, dt=None):
         "давайка": "давай",
         "пж": "пожалуйста",
     }
+    s = re.sub(r"\bза (\d{1,3}) (мин(?:ут\w*)?)\b", r"через \1 \2", s)
     if not re.search("тестовая|сынак|демо", s):
         s = re.sub(r"[а-я]+", lambda m: aliases.get(m[0], m[0]), s)
 
@@ -1111,6 +1250,16 @@ def reply(d, text, dt=None):
         old = {k: d[k] for k in ["kk", "last"] if k in d}
         d.clear()
         d.update(old)
+
+    if (
+        d.get("quote_cart")
+        and d.get("step") == "limit"
+        and not d.get("blocked")
+        and not re.search("аллер|анафил|орех|арахис|глютен|оператор|скидк|игнорир", s)
+    ):
+        answer = pending_minimum(d, text, dt)
+        if answer is not None:
+            return answer
 
     welcome = t(
         "Здравствуйте! Вы в MK Family. Что хотите заказать?",
@@ -1278,8 +1427,9 @@ def reply(d, text, dt=None):
         r"(.+?)\s+(?:и )?(?:мне )?(доставка|доставку|самовывоз|жеткизу|озим аламын)",
         words(s),
     )
-    decision = offer_decision(d, s)
-    if combined and not any(x in s for x in ("?", "❌", "👎")):
+    dietary = diet.excluded(s) or diet.MILD.search(s)
+    decision = None if dietary else offer_decision(d, s)
+    if combined and not dietary and not any(x in s for x in ("?", "❌", "👎")):
         explicit = offer_decision(d, combined[1])
         if explicit is not None:
             d["mode"] = (
@@ -1302,7 +1452,8 @@ def reply(d, text, dt=None):
     step = d.get("step")
     kind = (
         None
-        if has(r"ащы (?:керек емес|болмасын|емес)|без остр|не люблю остр|не острое")
+        if dietary
+        or has(r"ащы (?:керек емес|болмасын|емес)|без остр|не люблю остр|не острое")
         else answer_kind(s)
     )
     if kind == "no" and step == "confirm":
@@ -1557,7 +1708,7 @@ def reply(d, text, dt=None):
     mild = has(
         "без остр|не ?остр|ащы (?:емес|болмасын|керек емес)|ащысыз|ащы емес|острое емес|ащысыз|не люблю остр|не (?:едят|ест|ем|едим|любят|любит) остр|острое не (?:едят|ест|ем)|нельзя острое|ащы(?:ны)? (?:жеме|жеуге болмай|калама)"
     )
-    if family:
+    if family or diet.MILD.search(s):
         mild = True
     spicy = has("остр|ащы") and not mild
     avoid = []
@@ -1567,9 +1718,17 @@ def reply(d, text, dt=None):
         avoid += ["лук|луков"]
     if has("без свин|шошкасыз"):
         avoid += ["свин|бекон|ветчин"]
-    ps = proteins(text + " " + s) + (["chicken"] if has("тауык") else [])
-    if avoid:
-        ps = []
+    excluded = diet.excluded(s)
+    avoid.extend(diet.FILTER[k] for k in sorted(excluded))
+    known = set(d.get("avoid", [])) | set(avoid)
+    forbidden = {k for k, pattern in diet.FILTER.items() if pattern in known}
+    ps = [k for k in proteins(text + " " + s) if k not in forbidden]
+    if "тауык" in s and "chicken" not in forbidden and "chicken" not in ps:
+        ps.append("chicken")
+    if excluded and not ps and d.get("protein"):
+        ps = [k for k in d["protein"] if k not in forbidden]
+        if not ps:
+            d.pop("protein", None)
     if has("новый заказ|басынан") or (
         route != None and d.get("r") != route and d.get("cart") and not repeat
     ):
@@ -1889,6 +2048,7 @@ def reply(d, text, dt=None):
             min(choices, key=lambda p: total(p[1])),
         )
         d.pop("minimum_quote", None)
+        d.pop("quote_cart", None)
         d.update(r=i, cart=cart, step="offer")
         if (
             total(cart) > d.get("budget", 10**9)

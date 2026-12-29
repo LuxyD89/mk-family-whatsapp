@@ -119,6 +119,8 @@ def review(d, p, dt, t):
     n = size(p) or prev.get("n") or d.get("n")
     limit = b.budget(p) or prev.get("budget") or d.get("budget")
     veg = count(p, MEAT) or prev.get("veg")
+    if not veg and n and re.search(r"без мяса|етсиз|не едим мясо|мясо не едим", p):
+        veg = n
     if veg is None and re.search(r"\b(?:я не ем|мен ет|ет жемеймин)", p):
         veg = 1
     area = b.place(p) or prev.get("area") or d.get("area_name")
@@ -158,6 +160,9 @@ def review(d, p, dt, t):
         region.update(zone=zone)
     if area:
         region.update(area_name=area)
+    avoid = list(
+        set(d.get("avoid", [])) | {b.diet.FILTER[k] for k in b.diet.excluded(p)}
+    )
     options = []
     for i, name in enumerate(b.names):
         if asian and i != 1:
@@ -169,7 +174,7 @@ def review(d, p, dt, t):
                 x["restaurant"] != name
                 or x["tag"] != "unknown"
                 or not x["description"]
-                or not b.ok(x, {"mild": True})
+                or not b.ok(x, {"mild": True, "avoid": avoid})
             ):
                 continue
             if not re.search(
@@ -183,7 +188,9 @@ def review(d, p, dt, t):
             if left < 0:
                 continue
             rest = (
-                b.choose(i, dict(n=n - veg, budget=left, mild=True, hearty=True))
+                b.choose(
+                    i, dict(n=n - veg, budget=left, mild=True, hearty=True, avoid=avoid)
+                )
                 if n > veg
                 else {}
             )
@@ -211,6 +218,7 @@ def review(d, p, dt, t):
             d.pop(k)
     d.update(
         cart=cart,
+        avoid=avoid,
         n=n,
         budget=limit,
         r=i,
