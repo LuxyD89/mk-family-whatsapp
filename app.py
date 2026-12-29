@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.3.3",
+        "version": "5.3.4",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -219,6 +219,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if bot.budget_expression(text):
+        return skip("budget_expression")
     if bot.invalid_guests(text):
         return skip("invalid_guests")
     if groups.local(words(text)):
@@ -306,6 +308,15 @@ def prepare_hint(sid, mid, text):
 
 def with_history(c, sid, d, msg, dt, action=None):
     p = words(msg)
+    if (
+        not d.get("blocked")
+        and not dialogue.RISK.search(p)
+        and bot.budget_expression(msg)
+    ):
+        return dialogue.language(d)(
+            "Напишите итоговую сумму на всех в тенге, например «бюджет 7000». Корзину и бюджет не менял.",
+            "Жалпы соманы теңгемен жазыңыз, мысалы «бюджет 7000». Себет пен бюджет өзгерген жоқ.",
+        )
     if (
         not d.get("blocked")
         and not dialogue.RISK.search(p)
@@ -644,7 +655,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.3"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.4"},
     )
 
 

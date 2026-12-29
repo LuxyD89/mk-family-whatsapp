@@ -152,10 +152,52 @@ def suggested_slot(i, dt, mode):
     return first
 
 
+def budget_expression(text):
+    """Recognize arithmetic before tokenizing. Never evaluate a customer's text."""
+    s = norm(text)
+    money = r"(?:бюджет\w*|лимит\w*|денег|каражат\w*|акша\w*)"
+    label = re.search(rf"\b{money}\b", s)
+    if re.search(
+        r"√|∫|∑|\b(?:интеграл|логарифм|факториал|корень из|сумма от|формул[аы])\b|\b(?:log\d*|ln|sin|cos|tan|sqrt|pow|abs|exp)\s*\(",
+        s,
+    ):
+        return True
+    if label:
+        tail = s[label.end() :].strip()
+        if re.match(r"^(?:=|:)\s*(?:[a-zа-я_]+\s*\(|[([]|[-−]\s*\d)", tail):
+            return True
+        if re.search(
+            r"\d\s*(?:в степени|умножить на|разделить на|плюс|минус|косу|алу|кобейту|болу)\s*\d",
+            tail,
+        ):
+            return True
+        if re.search(
+            r"\d(?:\s*(?:тыс\w*|мын|тенге|тг|₸|[кk]))?\s*[-−]\s*\d{3,}\b", tail
+        ):
+            return True
+    # Keep ordinary dates, times, guest ranges and menu quantities intact.
+    if (
+        not label
+        and not re.fullmatch(r"[\d\s()=+*×xх.,/÷^!−%₸-]+", s)
+        and not re.search(r"\d\s*(?:тенге|тг|₸)", s)
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:\d|\)|!)(?:\s*(?:тыс\w*|мын|тенге|тг|₸|[кk]))?\s*(?:[+*×÷^−%]|[хx](?=\s*\d)|/(?!\d{1,2}/))\s*(?:\d|\()",
+            s,
+        )
+        or re.search(r"(?:^|=)\s*\d{3,}\s*-\s*\d+\s*$", s)
+        or re.search(r"\d\s*=\s*\d", s)
+    )
+
+
 def budget(s):
+    if budget_expression(s):
+        return None
     s = re.sub(r"(?<=\d)\s+(?=\d{3}\b)", "", s)
     explicit = re.search(
-        r"(?:бюджет(?:имиз|им|ом)?|лимит|до|в пределах|на всех)\s*(?:до|в|—|:)?\s*(\d{1,8}(?:[.,]\d+)?)(?:\s*(тыс|мын\b|[кk]\b))?(?!\d)",
+        r"(?:бюджет(?:имиз|им|ом)?|лимит|до|в пределах|на всех)\s*(?:до|в|—|:|=)?\s*(\d{1,8}(?:[.,]\d+)?)(?:\s*(тыс|мын\b|[кk]\b))?(?!\d)",
         s,
     )
     if explicit:
