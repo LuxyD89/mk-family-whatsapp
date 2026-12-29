@@ -67,6 +67,7 @@ terms = {
     "беш|бесбар|ет ас": "бешбармак",
     "куырд|кауырд": "куырдак",
     "плов|палау": "плов",
+    "борщ": "борщ",
     "ролл": "ролл",
     "суши": "суши",
     "рамен|рамэн": "рамен",
@@ -194,7 +195,7 @@ def budget_expression(text):
 
 
 def budget(s):
-    if budget_expression(s):
+    if budget_expression(s) or re.search(r"(?:^|бюджет\s*|лимит\s*)(?:минус\s+|[-−–]\s*)\d",s):
         return None
     s = re.sub(r"(?<=\d)\s+(?=\d{3}\b)", "", s)
     explicit = re.search(
@@ -264,6 +265,8 @@ def ok(x, d):
     if x["review"] or not x.get("available", True):
         return False
     if d.get("mild") and (x["spiciness"] != "неострое" or x["spiciness_note"]):
+        return False
+    if any(p in diet.FILTER.values() for p in d.get("avoid", [])) and not x["proteins"] and re.search("кебаб|рублен|мясн|фарш|бургер|колбас|сосиск",x["text"]):
         return False
     if any(re.search(p, x["text"]) for p in d.get("avoid", [])):
         return False
@@ -784,6 +787,11 @@ def basket(d, s, dt, t, reset):
         else:
             answer += t(" Показать меню?", " Мәзірді көрсетейін бе?")
         return answer
+    if len(keys)>1 and not remove and not absolute:
+        question=t("Уточните полное название. ","Толық атауын нақтылаңыз. ")+", ".join(items[k]["name"] for k in keys[:6])
+        d["clarify_item"]=dict(keys=keys,qty=count if count is not None else 1,prices={k:items[k]["price_kzt"] for k in keys},question=question)
+        d.pop("ready",None)
+        return question
     if len(keys) != 1:
         return t(
             "Уточните название или номер позиции из корзины. ",
@@ -1933,6 +1941,7 @@ def reply(d, text, dt=None):
                 days=int(bool(has("завтра|ертен")))
             )
         d.pop("proposed", None)
+        d.pop("requested_clock",None)
         d["time"] = at.isoformat()
     if any([mode, zone, payment, addr, tm, rel]):
         d.pop("ready", None)
@@ -2306,6 +2315,7 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         if at < dt + timedelta(minutes=60) or not slot(i, at, mode):
             d.pop("ready", None)
             d.pop("time")
+            d["requested_clock"]=at.strftime("%H:%M")
             # Respect the requested day and allow time to finish the conversation.
             anchor = dt
             if at.date() > dt.date():

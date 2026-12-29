@@ -1,4 +1,5 @@
 import swap
+import psycopg
 import hashlib, hmac, os, secrets, json, sqlite3, time
 from contextlib import closing
 from pathlib import Path
@@ -13,9 +14,16 @@ from bot import reply, now, names
 import service, sys, intent_ai, bot, dialogue, order_plan
 from copy import deepcopy
 
+DB_ERRORS=(sqlite3.Error, psycopg.Error, ConnectionError)
+DB_RETRY="Временная ошибка базы. Проверьте статус перед повтором заказа."
+
+async def db_unavailable(request, exc):
+    return JSONResponse({"detail":DB_RETRY}, status_code=503, headers={"Retry-After":"5"})
 base = Path(__file__).resolve().parent
 load_dotenv(base / ".env")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+for error in DB_ERRORS:
+    app.add_exception_handler(error,db_unavailable)
 import re
 from bot import words, detail, items
 from datetime import datetime, timedelta
@@ -39,6 +47,7 @@ def sql(c, query, params=()):
 
 
 schema = (
+    "CREATE TABLE IF NOT EXISTS web_quota(day TEXT, bucket TEXT, used INTEGER NOT NULL, PRIMARY KEY(day,bucket))",
     "CREATE TABLE IF NOT EXISTS ai_usage(day TEXT PRIMARY KEY, used INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS chats(sid TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
     "CREATE TABLE IF NOT EXISTS inbox(code TEXT PRIMARY KEY, data TEXT, stamp BIGINT)",
@@ -183,7 +192,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.6",
+        "version": "5.7",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -205,7 +214,7 @@ def ai_health():
 
 
 import group_order as groups
-import party_menu
+import party_menu, turns
 import group_changes as changes
 
 
@@ -217,6 +226,8 @@ def prepare_hint(sid, mid, text):
         intent_ai.last_plan = "skipped"
         return None
 
+    if len(text)>600 or turns.HEALTH.search(text) or turns.NEGATIVE.search(text):
+        return skip("privacy_or_restricted")
     if not cap:
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
@@ -259,7 +270,7 @@ def prepare_hint(sid, mid, text):
                 c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)
             ).fetchone()
             state = json.loads(snapshot[0]) if snapshot else {}
-            if state.get("blocked") or dialogue.RISK.search(words(text)):
+            if state.get("clarify_item") or state.get("cancel_target") or state.get("food_alert") or state.get("blocked") or dialogue.RISK.search(words(text)):
                 return skip("operator_review")
             stage = None
             if state.get("cart"):
@@ -305,12 +316,21 @@ def prepare_hint(sid, mid, text):
             ):
                 with service.catalog(c):
                     context["drinks"] = order_plan.catalog(state)
+            if sid.startswith("web:") and cap>=5:
+                # Reserve at least 20% for messaging channels even with cookie rotation.
+                day=now().date().isoformat()
+                sql(c,"DELETE FROM web_quota WHERE day<?",(day,))
+                for bucket,quota in (("shared",max(1,cap*4//5)),(hashlib.sha256(sid.encode()).hexdigest(),max(2,cap//4))):
+                    if not sql(c,"INSERT INTO web_quota(day,bucket,used) VALUES(?,?,1) ON CONFLICT(day,bucket) DO UPDATE SET used=web_quota.used+1 WHERE web_quota.used<? RETURNING used",(day,bucket,quota)).fetchone():
+                        c.rollback()
+                        return skip("web_limit")
             reserved = sql(
                 c,
                 "INSERT INTO ai_usage(day,used) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=ai_usage.used+1 WHERE ai_usage.used<? RETURNING used",
                 (now().date().isoformat(), cap),
             ).fetchone()
             if not reserved:
+                c.rollback()
                 return skip("daily_limit")
         intent_ai.last_skip = "none"
         return snapshot, intent_ai.infer(text, stage, context)
@@ -320,6 +340,9 @@ def prepare_hint(sid, mid, text):
 
 
 def with_history(c, sid, d, msg, dt, action=None):
+    return turns.dispatch(_route,c,sid,d,msg,dt,action)
+
+def _route(c, sid, d, msg, dt, action=None):
     p = words(msg)
     # Any unrelated turn, including an early validation return, expires consent.
     if d.get("swap_limit") and p not in dialogue.SWAP_ANSWERS:
@@ -624,6 +647,8 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                 msg, d.get("kk", locale and locale.get("lang") == "kk") or False
             )
             action = None
+            if turns.HEALTH.search(msg) or len(msg)>600:
+                hint=None
             if hint and hint[0] == row and hint[1]:
                 if d.get("cart"):
                     if "swap" in hint[1]:
@@ -665,7 +690,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "Себет өзгерді. Тексеріп, сұрауыңызды қайталаңыз.",
                 )
             else:
-                answer = with_history(c, sid, d, msg[:600], now(), action)
+                answer = with_history(c, sid, d, msg, now(), action)
             if locale is not None:
                 locale["lang"] = "kk" if d.get("kk") else "ru"
         event = d.pop("event", None)
@@ -729,7 +754,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.6"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.7"},
     )
 
 
@@ -773,7 +798,7 @@ def health():
 
 
 class Input(BaseModel):
-    message: str = Field(min_length=1, max_length=600)
+    message: str = Field(min_length=1, max_length=12000)
 
 
 @app.post("/chat")
@@ -788,9 +813,24 @@ def web(b: Input, req: Request, res: Response):
     hint = (
         prepare_hint("web:" + sid, None, b.message) if intent_ai.web_enabled() else None
     )
-    result = handle("web:" + sid, b.message, locale=locale, hint=hint)
+    try:
+        result = handle("web:" + sid, b.message, locale=locale, hint=hint)
+    except DB_ERRORS:
+        return JSONResponse({"answer":DB_RETRY,"lang":locale["lang"]},503,headers={"Retry-After":"5"})
     return {"answer": result, **locale}
 
+
+@app.get("/chat/latest")
+def latest(req: Request):
+    sid=req.cookies.get("mkbot","")
+    data={}
+    if re.fullmatch("[a-f0-9]{48}",sid):
+        with closing(connect()) as c, c:
+            scope(c)
+            row=sql(c,"SELECT code,state,version FROM operations WHERE sid=? AND state NOT IN ('help','reviewed','verified') ORDER BY created DESC,code DESC LIMIT 1",("web:"+sid,)).fetchone()
+            if row and row[1] in service.labels:
+                data=dict(code=row[0],version=row[2],labels=service.labels[row[1]])
+    return JSONResponse(data,headers={"Cache-Control":"no-store"})
 
 @app.get("/chat/saved")
 def saved_cart(req: Request):
@@ -1048,7 +1088,11 @@ sender_locks = [threading.Lock() for _ in range(128)]
 
 def v_send(data):
     with sender_locks[hash(str(data.get("from", ""))) % len(sender_locks)]:
-        return _v_send(data)
+        try:
+            return _v_send(data)
+        except DB_ERRORS:
+            # Sender validation precedes all DB access. No confirmation on failed storage.
+            return send_text(str(data["from"]), DB_RETRY)
 
 
 def _v_send(data):
@@ -1079,29 +1123,29 @@ def _v_send(data):
     hint = None
     if data.get("message_type") == "text" and isinstance(text, str):
         hint = prepare_hint(digest(sender), key, text)
-    with sandbox_lock:
-        if sent("vs:" + key):
-            return
-        text = data.get("text")
-        if (
-            data.get("message_type") == "text"
-            and isinstance(text, str)
-            and text.strip()
-        ):
-            answer = handle(digest(sender), text, key, phone=sender, hint=hint)
-        else:
-            answer = text_needed(digest(sender))
-        send_text(sender, answer)
-        sent("vs:" + key, True)
+    if sent("vs:" + key):
+        return
+    text = data.get("text")
+    if (
+        data.get("message_type") == "text"
+        and isinstance(text, str)
+        and text.strip()
+    ):
+        answer = handle(digest(sender), text, key, phone=sender, hint=hint)
+    else:
+        answer = text_needed(digest(sender))
+    send_text(sender, answer)
+    sent("vs:" + key, True)
 
 
 def send_text(sender, answer):
     global sandbox_last
     source = os.environ["VONAGE_WHATSAPP_FROM"]
-    delay = sandbox_last + 1.05 - time.monotonic()
-    if delay > 0:
-        time.sleep(delay)
-    sandbox_last = time.monotonic()
+    with sandbox_lock:
+        delay = sandbox_last + 1.05 - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        sandbox_last = time.monotonic()
     try:
         response = requests.post(
             "https://messages-sandbox.nexmo.com/v1/messages",

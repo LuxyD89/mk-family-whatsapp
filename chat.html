@@ -1,14 +1,14 @@
-<!DOCTYPE html><html lang="ru"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MK Family · Тестовый чат 5.6</title>
+<!DOCTYPE html><html lang="ru"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MK Family · Тестовый чат 5.7</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#d9e8e1;font:16px/1.45 system-ui;color:#152e28}main{max-width:790px;height:100dvh;background:#f4f0e8;margin:auto;display:flex;flex-direction:column;box-shadow:0 0 45px #18443c19}header,form,nav{display:flex;align-items:center;gap:10px;padding:13px 18px;background:white}header{background:#104c42;color:white}b{font-size:18px}small{display:block;font-size:12px;opacity:.82}i{font:bold 19px system-ui;color:#124739;background:#f4cb75;border-radius:50%;padding:10px;font-style:normal}button,input{font:inherit;border:none;border-radius:22px;padding:11px 15px}button{cursor:pointer;color:white;background:#137661;font-weight:600;font-size:14px}button:hover{background:#196050;color:white}header button{margin-left:auto;border:1px solid #fff5;background:none}section{padding:14px;overflow:auto;flex:1;background-image:radial-gradient(#c8bfa961 1px,transparent 1px);background-size:17px 17px}p{max-width:88%;width:fit-content;margin:9px 0;background:white;box-shadow:0 1px 2px #0002;border-radius:3px 16px 16px 16px;padding:11px 15px;white-space:pre-line;overflow-wrap:anywhere}.me{margin-left:auto;background:#d1f5c7;border-radius:16px 3px 16px 16px}nav{overflow:auto;padding:12px 12px 0;flex-shrink:0}nav button{white-space:nowrap;background:#edf6f1;color:#186553;padding:8px 13px}input{min-width:0;flex:1;background:#f2f4f2}form{padding:12px}aside{text-align:center;font-size:12px;padding:7px;background:#fff5d7}
 </style><main><header><i>MK</i><div><b>MK Family</b><small></small></div><button id="again"></button></header>
 <aside></aside><section aria-live="polite"><p id="intro"></p></section>
-<nav></nav><form><input required maxlength="600" autocomplete="off"><button></button></form></main>
+<nav></nav><form><input required maxlength="12000" autocomplete="off"><button></button></form></main>
 <script>
 const el=s=>document.querySelector(s), box=el('section'),input=el('input');
 const labels={
-ru:['Актобе · Тестовый чат 5.6','Заново','Демо без оплаты · Возможна обработка текста Groq. Не вводите личные данные.','Здравствуйте! Что хотите попробовать?','Сообщение','Отправить','Не удалось получить ответ. Проверьте корзину перед повтором.',['Азиатская кухня на двоих до 7 000 ₸','Нас 12, обед до 40 000 ₸','Да','Нет','Самовывоз','Доставка','Город','Тестовая 7','Kaspi','Подтверждаю','Верни предыдущую корзину']],
-kk:['Ақтөбе · Сынақ чаты 5.6','Басынан','Сынақ · Мәтінді Groq өңдеуі мүмкін. Жеке деректерді жазбаңыз.','Сәлем! Не жегіңіз келеді?','Хабарлама','Жіберу','Жауап келмеді. Қайта жібермес бұрын себетті тексеріңіз.',['Екі адамға 7 000 ₸-ге дейін азиялық тағам керек','12 адамға 40 000 ₸-ге дейін түскі ас керек','Иә','Жоқ','Өзім аламын','Жеткізу','Қала ішінде','Сынақ 7','Kaspi','Растаймын','Алдыңғы себетті қайтар']]};
+ru:['Актобе · Тестовый чат 5.7','Заново','Демо без оплаты · Возможна обработка текста Groq. Не вводите личные данные.','Здравствуйте! Что хотите попробовать?','Сообщение','Отправить','Не удалось получить ответ. Проверьте корзину перед повтором.',['Азиатская кухня на двоих до 7 000 ₸','Нас 12, обед до 40 000 ₸','Да','Нет','Самовывоз','Доставка','Город','Тестовая 7','Kaspi','Подтверждаю','Верни предыдущую корзину']],
+kk:['Ақтөбе · Сынақ чаты 5.7','Басынан','Сынақ · Мәтінді Groq өңдеуі мүмкін. Жеке деректерді жазбаңыз.','Сәлем! Не жегіңіз келеді?','Хабарлама','Жіберу','Жауап келмеді. Қайта жібермес бұрын себетті тексеріңіз.',['Екі адамға 7 000 ₸-ге дейін азиялық тағам керек','12 адамға 40 000 ₸-ге дейін түскі ас керек','Иә','Жоқ','Өзім аламын','Жеткізу','Қала ішінде','Сынақ 7','Kaspi','Растаймын','Алдыңғы себетті қайтар']]};
 let lang, busy=false;
 function render(code){
  lang=code==='kk'?'kk':'ru';document.documentElement.lang=lang;
@@ -30,9 +30,26 @@ async function send(s){
  busy=true;input.value='';el('#intro').hidden=true;line(s,true);
  try{
  const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Chat-Language':lang},body:JSON.stringify({message:s})});
+ if(r.status===503){const err=await r.json();line(err.answer||err.detail||labels[lang][6]);return}
  if(!r.ok)throw Error();
  const data=await r.json();render(data.lang);line(data.answer);try{localStorage.setItem('mk-lang',lang)}catch{}
  }catch{if(!input.value)input.value=s;line(labels[lang][6])}finally{busy=false;input.focus()}
 }
 el('form').onsubmit=e=>{e.preventDefault();send(input.value)};
+let lastStatus='', checking=false;
+async function checkStatus(){
+ if(document.hidden||busy||checking)return;
+ checking=true;
+ try{
+ const r=await fetch('/chat/latest',{cache:'no-store'});
+ if(!r.ok)return;
+ const data=await r.json();
+ if(!data.code)return;
+ const key=data.code+'-'+data.version;
+ if(data.version>0 && key!==lastStatus)line('№'+data.code+' · '+data.labels[lang==='kk'?1:0]);
+ lastStatus=key;
+ }catch{}finally{checking=false}
+}
+setInterval(checkStatus,15000);
+document.addEventListener('visibilitychange',checkStatus);
 </script></html>
