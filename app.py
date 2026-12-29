@@ -192,7 +192,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.7",
+        "version": "5.8",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -574,13 +574,7 @@ def _route(c, sid, d, msg, dt, action=None):
             result = dialogue.comparison(d, dt, initial=True)
     if reviewed and d.get("cart") and reviewed != d["cart"]:
         d["reason"] = reasons
-        dialogue.reset_checkout(d)
-        d.pop("review_cart", None)
-        d.update(blocked=True, ticket="check")
-        result = dialogue.language(d)(
-            "Корзина изменилась. Передал новый состав оператору. После проверки напишите «продолжить».",
-            "Себет өзгерді. Құрамы операторға жіберілді. Тексеруден кейін «жалғастыру» деп жазыңыз.",
-        )
+        result = dialogue.recheck(d, dt)
     if (
         old.get("cart")
         and d.get("cart")
@@ -619,6 +613,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                 return row[0]
         row = sql(c, "SELECT data,stamp FROM chats WHERE sid=?", (sid,)).fetchone()
         d = json.loads(row[0]) if row else {}
+        previous_review = d.get("review_code")
         if row and stamp - row[1] > 1800:
             if stamp - row[1] > 7 * 86400:
                 d = {k: v for k, v in d.items() if k in ("last", "kk")}
@@ -719,6 +714,12 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
                     "Жаңа тапсырыс үшін «басынан» деп жазыңыз.",
                 )
             answer += "\n#" + event["id"]
+        # Retire the old ticket in the same transaction as the replacement.
+        # Incrementing version also rejects an operator's stale open form.
+        if previous_review and previous_review != d.get("review_code") and not d.get("review_cart"):
+            sql(c, "UPDATE operations SET state='reviewed',version=version+1,updated=? "
+                   "WHERE sid=? AND code=? AND state IN ('help','verified')",
+                (stamp, sid, previous_review))
         if event:
             service.record(c, sid, event, stamp, d.get("kk"))
             sql(
@@ -754,7 +755,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.7"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.8"},
     )
 
 

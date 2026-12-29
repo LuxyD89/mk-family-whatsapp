@@ -632,7 +632,51 @@ def execute_plan(d, plan, dt, hint=None):
     return result
 
 
+def recheck(d, dt):
+    reset_checkout(d)
+    for key in ("review_cart", "review_code", "cheap_option", "swap_limit",
+                "swap_count", "clarify_item", "undo", "event"):
+        d.pop(key, None)
+    d.update(blocked=True, ticket="allergy" if d.get("food_alert") else "check")
+    return language(d)(
+        "Корзина изменилась. Передал новый состав оператору. После проверки напишите «продолжить».",
+        "Себет өзгерді. Құрамы операторға жіберілді. Тексеруден кейін «жалғастыру» деп жазыңыз.",
+    ) + "\n" + summary(d, dt)
+
+
 EDIT_VERB = r"(?:добавь|добавьте|добавить|убери|удали|убрать|удалить|минус|плюс|кос|косшы|поставь|измени)"
+
+
+DRAFT_EDIT = rf"(?:{EDIT_VERB}|сделай|замени|еще)"
+def edit_draft(d, msg, dt):
+    """Return a validated cart only. Never advance checkout or accept a quote."""
+    p = b.words(msg)
+    if ("?" in msg or re.search(r"[-−–]\s*\d|\d[.,/]\d|❌|👎", msg)
+            or RISK.search(p) or GUARD.search(p) or b.diet.excluded(b.norm(msg))
+            or re.search(r"\b(?:не|если|или|без|кроме|подтверд\w*|оформи\w*)\b", p)
+            or not re.fullmatch(DRAFT_EDIT + r" .+", p)):
+        return None
+    trial = deepcopy(d)
+    reset_checkout(trial)
+    trial.pop("clarify_item", None)
+    if swap.requested(p):
+        replace_item(trial, msg, dt, None, draft=True)
+    else:
+        p = re.sub(r"\b(?:кока )?кол[ауые]\b", "кока кола", p)
+        p = re.sub(r"\bвод[ауые]\b", "вода бонаква", p)
+        p = re.sub(r"\b(?:каждому по (?:одному )?(\w+)|по (?:одному )?(\w+) каждому)$",
+                   lambda m: f"{d.get('n', 1)} {m[1] or m[2]}", p)
+        b.basket(trial, p, dt, language(d), lambda: None, draft=True)
+    cart = trial.get("cart")
+    if trial.get("clarify_item") and d.get("blocked"):
+        d["clarify_item"] = trial["clarify_item"]
+    if (not cart or cart == d["cart"] or trial.get("event")
+            or amount(d, cart, dt) > d.get("budget", 10**9)
+            or not all(k in items and b.ok(items[k], d)
+                       and items[k]["restaurant"] == b.names[d["r"]]
+                       and 1 <= n <= 50 for k, n in cart.items())):
+        return None
+    return cart
 
 
 def atom_edits(d, msg, dt):
@@ -730,6 +774,12 @@ def route(d, msg, dt, hint=None):
         d.pop("pending", None)
         d.pop("swap_count", None)
         if d.get("blocked"):
+            cart = edit_draft(d, msg, dt)
+            if cart:
+                d["cart"] = cart
+                return recheck(d, dt)
+            if d.get("clarify_item"):
+                return d["clarify_item"]["question"]
             reply = t(
                 "Оформление приостановлено. Нужна проверка оператора. Для нового заказа — «заново».",
                 "Тапсырыс тоқтатылды. Оператор тексеруі қажет. Жаңа тапсырыс үшін «басынан».",
@@ -1197,7 +1247,7 @@ def route(d, msg, dt, hint=None):
         )
 
 
-def replace_item(d, msg, dt, hint, confirmed=None):
+def replace_item(d, msg, dt, hint, confirmed=None, *, draft=False):
     t = language(d)
     unchanged = t("Корзину не менял.", "Себет өзгерген жоқ.")
     plan = confirmed or swap.parse(d, msg)
@@ -1335,7 +1385,7 @@ def replace_item(d, msg, dt, hint, confirmed=None):
         f"Заменил {plan.quantity} шт. Остальные позиции сохранил.",
         f"{plan.quantity} дана ауыстырылды. Қалғаны өзгерген жоқ.",
     )
-    text = resume(trial, dt, prefix + "\n" + receipt)
+    text = prefix if draft else resume(trial, dt, prefix + "\n" + receipt)
     d.clear()
     d.update(trial)
     return text

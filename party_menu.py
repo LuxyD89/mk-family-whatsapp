@@ -6,6 +6,7 @@ import bot as b
 import group_changes as changes
 import group_order as groups
 import order_plan as op
+import dialogue
 from context_plan import N, num
 
 MINIMUM = re.compile(
@@ -93,7 +94,7 @@ def options(state, minimum, drink, qty, dt):
     return pool
 
 
-def choose(d, saved, idx, dt, t):
+def choose(d, saved, idx, dt, t, edit=None):
     if idx >= len(saved["plans"]):
         return t("Есть только первый вариант.", "Тек бірінші нұсқа бар.")
     plan = saved["plans"][idx]
@@ -117,6 +118,13 @@ def choose(d, saved, idx, dt, t):
             "Условия изменились. Повторите подбор. Корзину не менял.",
             "Шарттар өзгерді. Қайта таңдаңыз. Себет өзгерген жоқ.",
         )
+    if edit:
+        cart = dialogue.edit_draft(dict(state, cart=cart, r=plan["r"]), edit, dt)
+        if not cart:
+            return t(
+                "Уточните изменение отдельным сообщением. Корзину не менял.",
+                "Өзгерісті бөлек нақтылаңыз. Себет өзгерген жоқ.",
+            )
     d.pop("party_quotes")
     last = d.get("last")
     d.clear()
@@ -128,7 +136,7 @@ def choose(d, saved, idx, dt, t):
         result += b.delivery_bill(d, dt, t)
         d["step"] = "address"
     else:
-        result += t("Итого ", "Барлығы ") + b.cash(plan["total"])
+        result += t("Итого ", "Барлығы ") + b.cash(bill(state, cart, dt)["total"])
     if state.get("avoid"):
         d.update(
             blocked=True,
@@ -143,6 +151,38 @@ def choose(d, saved, idx, dt, t):
     return result + "\n" + b.prompt(d, t)
 
 
+def combined_choice(d, msg, dt, t):
+    saved = d.get("party_quotes")
+    option = d.get("cheap_option")
+    if not saved and not (option and d.get("pending", {}).get("choose")):
+        return
+    p = b.words(msg.replace("+", " плюс "))
+    match = re.fullmatch(CHOICE.pattern + rf" (?:и )?({dialogue.DRAFT_EDIT} .+)", p)
+    if not match:
+        return
+    idx = int(match[1] not in ("1", "первый", "разнообразный", "биринши"))
+    failure = t("Уточните изменение отдельным сообщением. Корзину не менял.",
+                "Өзгерісті бөлек нақтылаңыз. Себет өзгерген жоқ.")
+    if re.search(r"[-−–]\s*\d|\d[.,/]\d|❌|👎", msg):
+        return failure
+    # Keep the richer comparison parser for per-person quantities and previews.
+    if not saved and isinstance(op.parse(d, msg), op.Plan):
+        return
+    if "?" in msg:
+        return failure
+    if saved:
+        return choose(d, saved, idx, dt, t, match[2])
+    if not dialogue.valid_option(d, option, dt):
+        return failure
+    base = option["after" if idx else "before"]
+    cart = dialogue.edit_draft(dict(d, cart=base), match[2], dt)
+    if not cart:
+        return failure
+    d.pop("cheap_option")
+    d["cart"] = cart
+    return dialogue.resume(d, dt, dialogue.budget_view(d, dt))
+
+
 def route(d, msg, dt):
     p = b.words(msg)
     kk = b.language(msg, d.get("kk", False))
@@ -150,6 +190,9 @@ def route(d, msg, dt):
     def t(ru, kz):
         return kz if kk else ru
 
+    combined = combined_choice(d, msg, dt, t)
+    if combined is not None:
+        return combined
     saved = d.get("party_quotes")
     if saved:
         match = CHOICE.fullmatch(p)

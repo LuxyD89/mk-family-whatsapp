@@ -1,4 +1,4 @@
-# MK Family Assistant 5.7
+# MK Family Assistant 5.8
 
 ## Сборка 5.7
 
@@ -99,8 +99,8 @@ WhatsApp Sandbox (Vonage)          Веб-чат
 
 1. Распаковать архив обновления. Загрузить **все файлы верхнего уровня** в корень репозитория рядом с `menu.py`, заменив одноимённые. Не удалять папку `data`, `service.py`, `admin.html`, Dockerfile и существующие настройки Render. В корне нужны файлы `group_changes.py`, `context_plan.py`, `order_plan.py` и `swap.py`.
 2. Commit changes. В Render убедиться, что развёрнут последний коммит; если автодеплой выключен, выбрать Manual Deploy → Deploy latest commit.
-3. Открыть https://mk-family-whatsapp.onrender.com/ — версия в шапке 5.7.
-4. Проверить /health (ok=true, database=ready, storage=postgresql при Supabase), /health/vonage (configured=true) и /health/ai (version=5.7). Схемы и таблицы не нужно пересоздавать; прежняя база сохраняется.
+3. Открыть https://mk-family-whatsapp.onrender.com/ — версия в шапке 5.8.
+4. Проверить /health (ok=true, database=ready, storage=postgresql при Supabase), /health/vonage (configured=true) и /health/ai (version=5.8). Схемы и таблицы не нужно пересоздавать; прежняя база сохраняется.
 5. В веб-чате написать «Заново» перед новой демонстрацией. Корзины из старых сессий не удаляются при установке.
 
 ## Запуск на другом компьютере

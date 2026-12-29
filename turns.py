@@ -4,6 +4,8 @@ import re
 from datetime import timedelta
 import bot as b
 import service
+import context_plan as cp
+import dialogue
 
 HEALTH = re.compile(
     r"allerg|anaphyla|intoleran|диабет|diabet|крапивниц|не перенош|лактоз|ал+и+рг|ал+ерг|анафил|неперенос|глютен|celiac|coeliac|gluten|peanut|tree nuts|ауыр[аы]|аллерг",
@@ -130,6 +132,7 @@ def clarify(d, p, dt, t):
         dt,
         t,
         lambda: None,
+        draft=bool(d.get("blocked")),
     )
 
 
@@ -150,10 +153,23 @@ PART = re.compile(r"(?:(\d+) )?(" + "|".join(KINDS.values()) + r")(?: (кажд�
 def build_list(d, p, dt):
     if d.get("cart") or d.get("party_quotes") or d.get("quote_cart") or d.get("avoid"):
         return
-    if " и " not in p and len(PART.findall(p)) < 2:
+    # Normalize only within this grammar. Never turn polite prose into consent.
+    p = " ".join(re.sub(
+        r"\b(?:пожалуйста|здравствуйте|привет|добрый день|спасибо)\b", " ", p
+    ).split())
+    p = re.sub(
+        rf"\b({cp.N}) (?:порци\w* )?(?=(?:{'|'.join(KINDS.values())})\b)",
+        lambda m: str(cp.num(m[1])) + " ", p,
+    )
+    p = re.sub(r"^(?:можно|нам|хотим|закажите|давайте) ", "", p)
+    single = re.fullmatch(
+        rf"(?:(?:нас|на) \d+ (?:человек )?)?(?:(?:хочу|закажи|дайте) )?"
+        rf"\d+ (?:{'|'.join(KINDS.values())})(?: бюджет \d+(?: тг| тенге)?)?", p
+    )
+    if not single and " и " not in p and len(PART.findall(p)) < 2:
         return
     if not re.match(
-        r"^(?:нас \d+ |на \d+ человек )?(?:хочу |закажи |дайте )?(?:\d+ )?(?:плов|лагман|донер|пицц|кола|айран|бургер|рамен)",
+        r"^(?:(?:нас|на) \d+ (?:человек )?)?(?:хочу |закажи |дайте )?(?:\d+ )?(?:плов|лагман|донер|пицц|кола|айран|бургер|рамен)",
         p,
     ):
         return
@@ -168,7 +184,7 @@ def build_list(d, p, dt):
     budget = b.budget(p) if "бюджет" in p else d.get("budget")
     body = re.sub(r" бюджет \d+(?: \d{3})?(?: (?:тысяч|тыс|тг|тенге))?$", "", body)
     parts = list(PART.finditer(body))
-    if len(parts) < 2:
+    if not single and len(parts) < 2:
         if re.search(r" и \d+ [а-я]+", body) and re.match(r"\d+ ", body):
             return "Не распознал все позиции. Уточните названия. Корзину не менял."
         return
@@ -247,28 +263,12 @@ def dispatch(core, c, sid, d, msg, dt, action):
     """Handle unresolved operations before the ordinary dialogue state machine."""
     text = DENIAL.sub("", msg)
     risk = HEALTH.search(text)
-    if len(msg) > 600 and not risk:
-        return "Сообщение слишком длинное. Разделите его на части до 600 символов. Заказ не менял."
+    # Scan the entire input for medical risks before enforcing local limits.
+    if not risk and (len(msg) > 12000 or re.search(r"\d{20,}", msg)):
+        return "Слишком длинное сообщение или число. Корзину не менял."
     p = b.words(msg)
     t = lambda ru, kk: kk if d.get("kk") else ru
-    if risk and d.get("blocked"):
-        if not d.get("food_alert") or not d.get("risk_repeat"):
-            d.update(
-                food_alert=True,
-                risk_repeat=True,
-                ticket="allergy",
-                reason=list(
-                    dict.fromkeys(
-                        d.get("reason", []) + ["Уточнить все ограничения повторно"]
-                    )
-                ),
-            )
-            d.pop("review_code", None)
-        return t(
-            "Оформление остановлено. Новое ограничение должен проверить оператор.",
-            "Тапсырыс тоқтатылды. Оператор тексеруі керек.",
-        )
-    if risk and not d.get("blocked"):
+    if risk:
         d.pop("cancel_target", None)
         d.pop("clarify_item", None)
         d.pop("party_quotes", None)
@@ -277,7 +277,7 @@ def dispatch(core, c, sid, d, msg, dt, action):
         d.pop("review_cart", None)
         d.pop("review_code", None)
         d.pop("swap_limit", None)
-        if len(msg) > 600 or re.search(
+        if d.get("blocked") or len(msg) > 600 or re.search(
             r"allerg|anaphyla|intoleran|диабет|diabet|крапивниц|не перенош|лактоз|ал+и+рг|celiac|gluten|peanut|tree nuts",
             text,
             re.I,
@@ -298,7 +298,9 @@ def dispatch(core, c, sid, d, msg, dt, action):
             d.update(
                 ticket="allergy",
                 blocked=True,
-                reason=terms or ["Уточнить ограничение у клиента"],
+                reason=list(dict.fromkeys(
+                    d.get("reason", []) + (terms or ["Уточнить ограничение у клиента"])
+                )),
             )
             return t(
                 "Оформление остановлено. Нужна проверка состава оператором.",
@@ -328,6 +330,19 @@ def dispatch(core, c, sid, d, msg, dt, action):
                 "Себет тазартылды. Шектеу сақталды. Операторға хабарласыңыз.",
             )
         return result
+    normalized = normalize(msg)
+    normalized_words = b.words(normalized)
+    extra = [
+        key for key, pat in EXTRA.items()
+        if re.search(r"(?:без |исключи |не ем |без яиц и |без грибов и |забудь про )(?:" + pat + r")\b",
+                     normalized_words)
+    ]
+    if extra and not risk:
+        d.pop("clarify_item", None)
+        d.pop("review_cart", None)
+        d["avoid"] = sorted(set(d.get("avoid", []) + extra))
+        d.update(ticket="check", blocked=True, reason=sorted(set(d.get("reason", []) + extra)))
+        return "Оформление остановлено. Состав проверит оператор."
     if (
         d.get("blocked")
         and not d.get("cart")
@@ -336,7 +351,11 @@ def dispatch(core, c, sid, d, msg, dt, action):
     ):
         # Only build a draft. The operator must verify the exact basket.
         trial = {"kk": d.get("kk", False), "avoid": d.get("avoid", [])}
-        b.reply(trial, normalize(msg), dt)
+        if (NEGATIVE.search(msg) or re.search(r"\d[.,/]\d", msg)
+                or b.invalid_guests(msg) or b.budget_expression(msg)):
+            return "Уточните количество и бюджет. Оформление приостановлено."
+        if not build_list(trial, normalized_words, dt):
+            b.reply(trial, normalized, dt)
         if trial.get("cart") and not trial.get("event"):
             for k in (
                 "r",
@@ -360,6 +379,12 @@ def dispatch(core, c, sid, d, msg, dt, action):
                 + "\n"
                 + b.detail(d["cart"])
             )
+    if d.get("blocked") and d.get("cart") and not risk and d.get("clarify_item"):
+        before = d["cart"].copy()
+        answer = clarify(d, p, dt, t)
+        if d["cart"] != before:
+            return dialogue.recheck(d, dt)
+        return answer
     if d.get("blocked") or risk:
         answer = core(c, sid, d, msg, dt, action)
         if risk and not d.get("blocked"):
@@ -374,8 +399,8 @@ def dispatch(core, c, sid, d, msg, dt, action):
         or re.fullmatch(r"\s*[-−–]\s*\d+\s*", msg)
     ):
         return "Укажите положительную сумму бюджета в тенге. Корзину не менял."
-    msg = normalize(msg)
-    p = b.words(msg)
+    msg = normalized
+    p = normalized_words
     pending = (
         cancel(c, sid, d, p, msg, dt)
         if (d.get("cancel_target") or p.startswith("отмен"))
@@ -385,17 +410,6 @@ def dispatch(core, c, sid, d, msg, dt, action):
         return pending
     if d.get("clarify_item"):
         return clarify(d, p, dt, t)
-    extra = [
-        key
-        for key, pat in EXTRA.items()
-        if re.search(
-            r"(?:без |исключи |не ем |без яиц и |без грибов и )(?:" + pat + r")\b", p
-        )
-    ]
-    if extra:
-        d["avoid"] = sorted(set(d.get("avoid", []) + extra))
-        d.update(ticket="check", blocked=True, reason=extra)
-        return "Оформление остановлено. Состав проверит оператор."
     msg = re.sub(r"\bборщ на (\d+)\b", r"борщ на \1 человек", msg, flags=re.I)
     if re.search(r"\bборщ\w*\b", p) and not any(
         "борщ" in x["name"].lower() for x in b.items.values()

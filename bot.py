@@ -622,7 +622,7 @@ def prompt(d, t):
     )
 
 
-def basket(d, s, dt, t, reset):
+def basket(d, s, dt, t, reset, *, draft=False):
     p = words(s)
     cart = d.get("cart", {})
     if p in (
@@ -707,6 +707,8 @@ def basket(d, s, dt, t, reset):
     ):
         return
     verb, target = m.groups()
+    target = re.sub(r"\bайран(?:а|ов)? турецк(?:их|ого|ий)\b", "айран турецкий", target)
+    target = re.sub(r"\bтурецк(?:их|ого|ий) айран(?:а|ов)?\b", "айран турецкий", target)
     remove = verb in ("убери", "удали", "убрать", "удалить", "минус")
     absolute = verb in ("поставь", "сделай", "измени")
     target = re.sub(
@@ -836,6 +838,8 @@ def basket(d, s, dt, t, reset):
     for key in ("offer", "ready", "approved", "proposed"):
         d.pop(key, None)
     d.update(offered=True, step="edit")
+    if draft:
+        return True
     changed = (
         (t("Теперь в корзине ", "Себетте ") + items[k]["name"] + f" × {n}")
         if n
