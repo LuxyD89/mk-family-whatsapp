@@ -1318,6 +1318,9 @@ def reply(d, text, dt=None):
         b = None
     if b is not None and b <= 0:
         return t("Укажите положительный бюджет в тенге.", "Бюджетті теңгемен жазыңыз.")
+    import group_changes as gc
+
+    family = gc.initial_family(words(s))
     n = number(s)
     if not d.get("cart") and re.search(r"\b(?:нас|биз|гостей)\b", s):
         from context_plan import parse
@@ -1346,6 +1349,18 @@ def reply(d, text, dt=None):
         }[count[1]]
     if d.get("step") == "ask" and s.isdigit() and len(s) <= 2:
         n = int(s)
+    if family:
+        import context_plan as cp
+
+        child = gc.children(words(s))
+        adult = re.search(rf"\b({cp.N}) {gc.ADULT}", words(s))
+        if adult and not re.search(r"из них|включая|всего|онын ишинде", words(s)):
+            n = cp.num(adult[1]) + child
+        if n is not None and not 0 <= child <= n <= 50:
+            return t(
+                "Сколько всего гостей и сколько из них детей?",
+                "Барлығы неше адам, оның ішінде неше бала?",
+            )
     if n is not None and not 1 <= n <= 50:
         return t("Укажите от 1 до 50 гостей.", "1–50 адам санын көрсетіңіз.")
     brand_aliases = [
@@ -1374,6 +1389,8 @@ def reply(d, text, dt=None):
     route = (
         brands[0] if brands else next((i for i, p in enumerate(routes) if has(p)), None)
     )
+    if family and not brands and route == 5 and not has("детск"):
+        route = None
     if has("afsona family|афсона фэмили"):
         route = 5
     q = next((v for p, v in terms.items() if has(p)), None)
@@ -1416,6 +1433,8 @@ def reply(d, text, dt=None):
     mild = has(
         "без остр|не ?остр|ащы (?:емес|болмасын|керек емес)|ащысыз|ащы емес|острое емес|ащысыз|не люблю остр|не (?:едят|ест|ем|едим|любят|любит) остр|острое не (?:едят|ест|ем)|нельзя острое|ащы(?:ны)? (?:жеме|жеуге болмай|калама)"
     )
+    if family:
+        mild = True
     spicy = has("остр|ащы") and not mild
     avoid = []
     if has("без мол|молоч|сутсиз|лактоз"):
@@ -1553,7 +1572,10 @@ def reply(d, text, dt=None):
             d["protein"] = ps
         if avoid:
             d["avoid"] = list(set(d.get("avoid", []) + avoid))
-        if has("детск|детям|балалар|ребен"):
+        if family:
+            d["children"] = child
+            d.pop("kids", None)
+        if not family and has("детск|детям|балалар|ребен"):
             d["kids"] = True
         if has("легк|женил"):
             d["q"] = "салат"
@@ -1761,7 +1783,29 @@ def reply(d, text, dt=None):
             + cash(total(cart))
             + "\n"
         )
-        if has(r"почему|объясни|неге|тусиндир|неликтен"):
+        if d.get("children"):
+            prefix += gc.family_line(d, t)
+            tags = {items[k]["tag"] for k in cart}
+            if {"chicken", "beef"}.issubset(tags):
+                prefix += t(
+                    "Здесь есть и курица, и говядина, по порции на каждого.\n",
+                    "Мұнда тауық еті де, сиыр еті де бар. Әр адамға бір порциядан.\n",
+                )
+            if "budget" in d:
+                fee = (
+                    quote(total(cart), d.get("zone", "pickup"), minute(dt))["fee"]
+                    if d.get("mode") == "delivery"
+                    else 0
+                )
+                left = d["budget"] - total(cart) - fee
+                if left >= 0:
+                    prefix += (
+                        t("Остаток бюджета", "Бюджет қалдығы")
+                        + (" — " if not fee else t(" до ", " ең көбі "))
+                        + cash(left)
+                        + ".\n"
+                    )
+        elif has(r"почему|объясни|неге|тусиндир|неликтен"):
             if d.get("mild") and not all(items[k]["tag"] == "chicken" for k in cart):
                 prefix += (
                     t(
@@ -1774,7 +1818,7 @@ def reply(d, text, dt=None):
                 )
             else:
                 prefix += restaurant_reason(d, t, False) + "\n"
-        if d.get("mild"):
+        if d.get("mild") and not d.get("children"):
             prefix += t(
                 "По меню неострое.\n",
                 "Мәзір бойынша ащы емес.\n",
@@ -2054,12 +2098,22 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
             d["offer_price"] = items[k]["price_kzt"]
             x = items[k]
             new = amount + x["price_kzt"]
+            if mode == "delivery" and d.get("zone"):
+                import group_changes as gc
+
+                out += gc.quote_note(d, dt, t)
+                proposed = quote(new, d["zone"], minute(dt))
+                new = proposed["total"]
             out += (
                 t("Добавить ", "Қосайық па, ")
                 + x["name"]
                 + " · "
                 + cash(x["price_kzt"])
-                + t("? С ним выйдет ", "? Барлығы ")
+                + (
+                    t("? С доставкой от ", "? Жеткізумен кемінде ")
+                    if mode == "delivery" and d.get("zone") and proposed["fee"]
+                    else t("? С ним выйдет ", "? Барлығы ")
+                )
                 + cash(new)
             )
             if new > d.get("budget", 10**9):
@@ -2182,6 +2236,10 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         + (t("Итого от ", "Кемінде ") if fee else t("Итого ", "Барлығы "))
         + cash(full)
     )
+    if d.get("children"):
+        import group_changes as gc
+
+        summary += "\n" + gc.family_line(d, t).strip()
     if d.get("avoid"):
         summary += t("\nПроверить состав!", "\nҚұрамды тексеру керек!")
     # A language switch changes the receipt wording but never the accepted terms.

@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.3.4",
+        "version": "5.4",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -205,6 +205,7 @@ def ai_health():
 
 
 import group_order as groups
+import group_changes as changes
 
 
 def prepare_hint(sid, mid, text):
@@ -219,6 +220,13 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if changes.invalid_items(text):
+        return skip("invalid_quantity")
+    if changes.initial_family(words(text)) or (
+        changes.EACH.search(words(text))
+        and re.search("бюджет|доставк|жеткиз|не прид|келмей", words(text))
+    ):
+        return skip("local_group")
     if bot.budget_expression(text):
         return skip("budget_expression")
     if bot.invalid_guests(text):
@@ -328,6 +336,15 @@ def with_history(c, sid, d, msg, dt, action=None):
     ):
         return bot.count_prompt(d.get("kk"))
     if (
+        not d.get("blocked")
+        and not dialogue.RISK.search(p)
+        and changes.invalid_items(msg)
+    ):
+        return dialogue.language(d)(
+            "Укажите целое количество порций от 1 до 50. Корзину не менял.",
+            "Порция санын 1-ден 50-ге дейінгі бүтін санмен жазыңыз. Себет өзгерген жоқ.",
+        )
+    if (
         d.get("blocked")
         and p in ("продолжить", "жалгастыру", "продолжить заказ")
         and d.get("review_code")
@@ -432,6 +449,10 @@ def with_history(c, sid, d, msg, dt, action=None):
                 "avoid",
                 "kids",
                 "hearty",
+                "children",
+                "zone",
+                "mode",
+                "area_name",
                 "exact",
             )
             if k in d
@@ -439,7 +460,32 @@ def with_history(c, sid, d, msg, dt, action=None):
     )
     reviewed = d.get("review_cart")
     reasons = d.get("reason", [])
-    result = dialogue.fresh_recommendation(d, msg, dt)
+    result = None
+    if (
+        not d.get("blocked")
+        and not d.get("review_cart")
+        and not dialogue.RISK.search(p)
+        and not dialogue.GUARD.search(re.sub(r"\bбесплатно\b", "", p))
+    ):
+        if changes.initial_family(p) and not (
+            d.get("cart")
+            and (
+                changes.ADD.search(p)
+                or changes.CHANGE.search(p)
+                or re.search("не прид|келмей", p)
+            )
+        ):
+            trial = {
+                k: deepcopy(d[k]) for k in ("last", "kk", "avoid", "mild") if k in d
+            }
+            result = bot.reply(trial, msg, dt)
+            if trial.get("cart") or not d.get("cart") or trial.get("blocked"):
+                d.clear()
+                d.update(trial)
+        elif d.get("cart") and not swap.requested(p):
+            result = changes.apply(d, msg, dt, t, dialogue)
+    if result is None:
+        result = dialogue.fresh_recommendation(d, msg, dt)
     if result is None:
         result = dialogue.route(d, msg, dt, action)
     if (
@@ -655,7 +701,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.3.4"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.4"},
     )
 
 
