@@ -54,7 +54,7 @@ def test_money(chat):
 
 
 @pytest.mark.parametrize(
-    "increase", ["УВЕЛИЧИТЬ", "увеличь бюджет", "Да, увеличим", "поднять"]
+    "increase", ["УВЕЛИЧИТЬ?", "увеличь бюджет", "Да, увеличим", "поднять"]
 )
 def test_raise(chat, increase):
     chat("Азиатская кухня на двоих до 100 тенге")

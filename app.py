@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.5",
+        "version": "5.6",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -205,6 +205,7 @@ def ai_health():
 
 
 import group_order as groups
+import party_menu
 import group_changes as changes
 
 
@@ -400,6 +401,10 @@ def with_history(c, sid, d, msg, dt, action=None):
                 "Цены и блюда беру только из меню. Корзину не менял.",
                 "Бағалар мен тағамдарды мәзірден ғана аламын. Себет өзгерген жоқ.",
             )
+        if not d.get("review_cart") and not dialogue.GUARD.search(p):
+            proposal = party_menu.route(d, msg, dt)
+            if proposal is not None:
+                return proposal
         if d.get("cart") and not d.get("review_cart") and not dialogue.GUARD.search(p):
             conflict = bot.restaurant_conflict(d, msg, dt, t)
             if conflict:
@@ -724,7 +729,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.5"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.6"},
     )
 
 

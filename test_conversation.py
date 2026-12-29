@@ -62,7 +62,7 @@ def test_web(monkeypatch):
     monkeypatch.setattr(app, "now", lambda: T)
     with TestClient(app.app) as c:
         page = c.get("/")
-        assert page.headers["cache-control"] == "no-store" and "5.5" in page.text
+        assert page.headers["cache-control"] == "no-store" and "5.6" in page.text
         assert "Сәлем! Что" not in page.text and "бирдене" not in page.text
 
         def send(m):

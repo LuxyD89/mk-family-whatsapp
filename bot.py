@@ -1105,6 +1105,9 @@ def pending_minimum(d, text, dt):
         return kz if kk else ru
 
     quoted = d["quote_cart"]
+    if p in ("увеличить", "арттыру") and not re.search(r"[?❌👎]", text):
+        # Consent applies only to the exact quote below, never to checkout.
+        p = "да"
     if p in ("нет", "жок", "не надо", "нет спасибо"):
         keep = {k: d[k] for k in ("last", "kk") if k in d}
         d.clear()

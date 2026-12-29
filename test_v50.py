@@ -264,7 +264,7 @@ def test_no_cart(chat):
 def test_disabled(chat):
     start(chat)
     assert "13 510" in chat("Два донера поменяй на два чикен пилава")
-    assert chat.client.get("/health/ai").json()["version"] == "5.5"
+    assert chat.client.get("/health/ai").json()["version"] == "5.6"
 
 
 def test_actual_49_comparison(chat):
