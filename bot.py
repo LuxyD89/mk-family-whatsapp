@@ -932,6 +932,140 @@ def information(d, text):
     )
 
 
+# Use the same explicit restaurant names for both routing and mixed orders.
+# The Kazakh noun "нан" by itself can also mean bread.
+BRANDS = (
+    r"taksim|таксим",
+    r"wok point|вок поинт",
+    r"friday|фрайд\w*",
+    r"nan|нан кейкс|(?<=из )нан|(?<=от )нан|нан(?= нан| дан)",
+    r"(?:afsona|афсона)(?! (?:family|фэмили|фемили))",
+    r"(?:afsona|афсона) (?:family|фэмили|фемили)",
+    r"sarqyt|саркыт",
+    r"traveler|тревелер",
+)
+
+
+def restaurant_ids(text):
+    p = words(text)
+    matches = [
+        (m.start(), i)
+        for i, pattern in enumerate(BRANDS)
+        if (m := re.search(rf"\b(?:{pattern})\b", p))
+    ]
+    return [i for _, i in sorted(matches)]
+
+
+def restaurant_conflict(d, text, dt, t):
+    ids = restaurant_ids(text)
+    p = words(text)
+    if (
+        len(ids) == 1
+        and d.get("cart")
+        and d.get("r") != ids[0]
+        and re.search(r"\b(?:добав\w*|докин\w*|положи|плюс|кос|косшы)\b", p)
+    ):
+        return t(
+            f"Один заказ — один ресторан. В корзине {names[d['r']]}. Позиции из {names[ids[0]]} не добавлены.",
+            f"Бір тапсырысқа бір мейрамхана. Себетте {names[d['r']]} тағамдары бар. {names[ids[0]]} тағамдары қосылмады.",
+        )
+    if len(ids) < 2:
+        return None
+    rule = t("Один заказ — один ресторан. ", "Бір тапсырысқа бір мейрамхана. ")
+    # Only keep a clearly separate first course when the second is an
+    # extra dessert. Never split a shared budget, restrictions or quantities.
+    first, second = (BRANDS[i] for i in ids[:2])
+    pair = re.fullmatch(
+        rf"((?:(?:хочу|закажи|добавь|мне|заказать) )*(?:плов|донер|лагман|пицц[ау]|бургер|рамен|манты) из (?:{first}))"
+        rf" (?:и |плюс |а еще )?(торт|десерт|пирожное) из (?:{second})(?: cakes bakes)?",
+        p,
+    )
+    if (
+        pair
+        and len(ids) == 2
+        and not d.get("cart")
+        and not d.get("kk")
+        and not d.get("review_cart")
+        and "?" not in text
+        and restaurant_ids(pair[1]) == ids[:1]
+    ):
+        trial = dict(d, offered=True, declined=True)
+        answer = reply(trial, pair[1], dt)
+        if (
+            trial.get("r") == ids[0]
+            and trial.get("cart")
+            and trial.get("step") == "mode"
+            and not trial.get("miss")
+        ):
+            d.update(trial)
+            return (
+                rule
+                + f"{pair[2].capitalize()} из {names[ids[1]]} не добавлен{'о' if pair[2]=='пирожное' else ''}.\n"
+                + answer
+            )
+    restaurants = ", ".join(names[i] for i in ids)
+    return rule + t(
+        f"Вы указали {restaurants}. Корзину не менял. С какого ресторана начнём?",
+        f"Сіз {restaurants} деп жаздыңыз. Себет өзгерген жоқ. Қай мейрамханадан бастаймыз?",
+    )
+
+
+def show_minimum(d, p):
+    cart = d.get("cart", {})
+    return (
+        d.get("step") == "limit"
+        and d.get("minimum_quote")
+        and len(cart) == 1
+        and sum(cart.values()) == d.get("n")
+        and total(cart) > d.get("budget", 0)
+        and re.fullmatch(
+            r"(?:(?:покажи|открой|моя|что в) )?(?:корзин[ауые]|себет|себетти)|себетти корсет|что в заказе",
+            p,
+        )
+    )
+
+
+def minimum_offer(d, t):
+    """The chooser has already compared the open kitchens under all filters."""
+    n, limit, cart = d["n"], d["budget"], d["cart"]
+    amount = total(cart)
+    people = {
+        1: "одного",
+        2: "двоих",
+        3: "троих",
+        4: "четверых",
+        5: "пятерых",
+        6: "шестерых",
+        7: "семерых",
+        8: "восьмерых",
+        9: "девятерых",
+        10: "десятерых",
+    }
+    group = people.get(n, f"{n} человек")
+    dish = items[next(iter(cart))]
+    price = cash(dish["price_kzt"])
+    d["step"] = "limit"
+    d["minimum_quote"] = amount
+    d.pop("approved", None)
+    intro = t(
+        f"На {cash(limit)} накормить {group} не получится.",
+        f"{cash(limit)} бюджетке {n} адамға тамақ алуға қаражат жетпейді.",
+    )
+    if d.get("q") or d.get("exact") or d.get("route") is not None:
+        intro = t(
+            f"На {cash(limit)} не получится взять по порции на {n} чел. по вашему запросу.",
+            f"{cash(limit)} сұрауыңыз бойынша {n} порцияға жетпейді.",
+        )
+    return intro + t(
+        f"\nСамое дешёвое подходящее блюдо в {names[d['r']]} — {dish['name']} за {price}."
+        f"\n{n} × {price} = {cash(amount)} без доставки. До этой суммы не хватает {cash(amount-limit)}."
+        f"\nУвеличить бюджет до {cash(amount)}?",
+        f"\nЕң арзан нұсқа — {names[d['r']]} · {dish['name']}."
+        f"\n{n} × {price} = {cash(amount)} (жеткізусіз). {cash(amount-limit)} жетпейді."
+        f"\nБюджетті {cash(amount)}-ге дейін арттырайық па?",
+    )
+
+
 def reply(d, text, dt=None):
     dt = dt or now()
     previous_language = d.get("kk", False)
@@ -1083,6 +1217,9 @@ def reply(d, text, dt=None):
             "Не могу подтвердить отсутствие аллергена. Оформление остановлено. Вопрос в очереди демо-оператора. После проверки напишите «продолжить».",
             "Аллерген жоқ деп айта алмаймын. Тапсырыс тоқтатылды. Сұрақ операторға жіберілді. Тексеруден кейін «жалғастыру» деп жазыңыз.",
         )
+    conflict = restaurant_conflict(d, text, dt, t)
+    if conflict:
+        return conflict
     for k in list(d.get("cart", {})):
         if k not in items or not items[k].get("available", True):
             title = (
@@ -1157,6 +1294,8 @@ def reply(d, text, dt=None):
         and re.search("добав|кос|давай", s)
     ):
         return prompt(d, t)
+    if show_minimum(d, words(s)):
+        return minimum_offer(d, t)
     action = basket(d, s, dt, t, reset)
     if action is not None:
         return action
@@ -1363,22 +1502,7 @@ def reply(d, text, dt=None):
             )
     if n is not None and not 1 <= n <= 50:
         return t("Укажите от 1 до 50 гостей.", "1–50 адам санын көрсетіңіз.")
-    brand_aliases = [
-        "taksim|таксим",
-        "wok point|вок поинт",
-        "friday|фрайд",
-        "nan cakes|нан кейкс",
-        "afsona(?! family)|афсона(?! фэмили)",
-        "afsona family|афсона фэмили",
-        "sarqyt|саркыт",
-        "traveler|тревелер",
-    ]
-    brands = [i for i, pattern in enumerate(brand_aliases) if has(pattern)]
-    if len(brands) > 1:
-        return t(
-            "Один заказ — один ресторан. С какого начать? ",
-            "Бір тапсырысқа бір мейрамхана. Қайсысынан бастаймыз? ",
-        ) + ", ".join(names[i] for i in brands)
+    brands = restaurant_ids(s)
     unknown = (
         not brands
         and has(r"\b(?:в|из|у) (?:ресторане?|ресторана|кафе) [«\"']?[a-zа-я0-9]")
@@ -1764,7 +1888,14 @@ def reply(d, text, dt=None):
             ((i, c) for i, c in choices if total(c) <= d.get("budget", 10**9)),
             min(choices, key=lambda p: total(p[1])),
         )
+        d.pop("minimum_quote", None)
         d.update(r=i, cart=cart, step="offer")
+        if (
+            total(cart) > d.get("budget", 10**9)
+            and len(cart) == 1
+            and sum(cart.values()) == d["n"]
+        ):
+            return minimum_offer(d, t)
         prefix += (
             names[i]
             + " · "
@@ -2044,9 +2175,25 @@ def checkout(d, s, dt, t, out, confirm, yes, no):
         )
     if amount > d.get("budget", 10**9) and amount > d.get("approved", 0):
         if d.get("step") == "limit" and yes:
+            previous = d.pop("minimum_quote", None)
+            if previous and previous != amount:
+                return t("Цена изменилась. ", "Баға өзгерді. ") + minimum_offer(d, t)
+            if previous:
+                d["offered"] = True
+                out += t(
+                    f"Бюджет увеличен до {cash(amount)}.\n",
+                    f"Жаңа бюджет — {cash(amount)}.\n",
+                )
             d["approved"] = amount
             d["budget"] = amount
         else:
+            if (
+                d.get("step") == "limit"
+                and d.get("minimum_quote")
+                and len(cart) == 1
+                and sum(cart.values()) == d.get("n")
+            ):
+                return minimum_offer(d, t)
             # Use a real eligible menu item to explain what the budget covers.
             limit = d["budget"]
             places = [d["route"]] if d.get("route") is not None else range(len(names))

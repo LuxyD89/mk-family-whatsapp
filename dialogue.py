@@ -824,6 +824,8 @@ def route(d, msg, dt, hint=None):
         d.pop("pending", None)
         return
     if d.get("step") == "limit":
+        if b.show_minimum(d, p):
+            return b.minimum_offer(d, t)
         if re.fullmatch(
             r"(?:(?:да|ия|иа|давай|давайте) )?(?:увеличить|увеличь|увеличим|увеличьте|повысить|поднять|подними|арттыр|арттыру|кобейт|кобейту)(?: бюджет)?",
             p,

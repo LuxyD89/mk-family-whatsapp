@@ -183,7 +183,7 @@ def ai_health():
         "provider": intent_ai.provider(),
         "channel": "vonage",
         "web_enabled": intent_ai.web_enabled(),
-        "version": "5.4",
+        "version": "5.4.1",
         "daily_limit": cap,
         "daily_used": used,
         "daily_remaining": max(0, cap - used) if used is not None else None,
@@ -220,6 +220,8 @@ def prepare_hint(sid, mid, text):
         return skip("disabled_or_missing_key")
     if time.monotonic() < intent_ai.cooldown_until:
         return skip("provider_cooldown")
+    if len(bot.restaurant_ids(text)) > 1:
+        return skip("multiple_restaurants")
     if changes.invalid_items(text):
         return skip("invalid_quantity")
     if changes.initial_family(words(text)) or (
@@ -393,6 +395,10 @@ def with_history(c, sid, d, msg, dt, action=None):
                 "Цены и блюда беру только из меню. Корзину не менял.",
                 "Бағалар мен тағамдарды мәзірден ғана аламын. Себет өзгерген жоқ.",
             )
+        if d.get("cart") and not d.get("review_cart") and not dialogue.GUARD.search(p):
+            conflict = bot.restaurant_conflict(d, msg, dt, t)
+            if conflict:
+                return conflict
         follow = groups.followup(d, p, dt, t)
         if follow:
             return follow
@@ -701,7 +707,7 @@ def handle(sid, msg, mid=None, phone=None, hint=None, locale=None):
 def home():
     return FileResponse(
         base / "chat.html",
-        headers={"Cache-Control": "no-store", "X-MK-Version": "5.4"},
+        headers={"Cache-Control": "no-store", "X-MK-Version": "5.4.1"},
     )
 
 
